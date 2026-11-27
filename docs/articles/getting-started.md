@@ -432,6 +432,41 @@ object itself going anywhere.
 place — so the buffer has to stay alive and unchanged for as long as the image is used, exactly as a
 file image needs its handle open. A host that supplies memory owns two things, not one.
 
+## From another language {#c-api}
+
+A host that can only call through a C ABI -- Rust, C#, Python, Swift -- configures with
+`-DTS_BUILD_CAPI=ON` and links `ts::tabulasonora_c`, whose header is `tabulasonora/c_api.h`. It is a
+handle-based layer over the same objects, and the chain above is what its handles stand for:
+
+```c
+#include <tabulasonora/c_api.h>
+
+ts_rom* rom = ts_rom_open("D:\\SCCore.dll", TS_VERIFY_QUICK);       /* UTF-8 path */
+ts_renderer* notes = ts_renderer_new(rom);
+ts_generator* engine = ts_generator_new(notes, NULL);                /* NULL: defaults */
+ts_sequence* song = ts_sequence_new(engine, smf_bytes, smf_length);  /* parsed now */
+
+ts_sequence_seek(song, 10 * TS_SAMPLE_RATE);
+ts_sequence_render(song, left, right, 512);                          /* planar, 32 kHz */
+
+ts_sequence_free(song);
+ts_generator_free(engine);
+ts_renderer_free(notes);
+ts_rom_free(rom);
+```
+
+- **Order.** Free in reverse: sequence, generator, renderer, ROM. Each handle keeps what the C++
+  object needs alive beside it -- the ROM its bytes, the generator its `ChannelMask` -- so there is
+  nothing else to hold.
+- **Errors.** A call that can fail returns `NULL` or `-1`; `ts_last_error()` says why, per thread.
+  No exception crosses the boundary.
+- **Threads.** The same contract as the C++ API: every handle over one renderer belongs to one
+  thread at a time, because rendering mutates the renderer's wave cache.
+- **Paths.** `ts_rom_open` takes UTF-8 and reads the file into memory, so a path outside the ANSI
+  code page opens on Windows too.
+- **Builds driven from elsewhere.** A host whose own build tool runs this one (a Cargo build script,
+  say) and has no vcpkg can pass `-DTS_FETCH_JSON=ON` to fetch the one base dependency instead.
+
 ## Rendering one note
 
 ts::NoteRenderer exposes the voice directly, which is useful for analysis or for driving your own

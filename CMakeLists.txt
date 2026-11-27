@@ -64,7 +64,9 @@ option(TS_BUILD_PLAYER "Build the terminal player"     OFF)
 option(TS_BUILD_TUI    "Build the full-screen TUI"     OFF)
 option(TS_BUILD_WEB    "Build the Emscripten web engine module" OFF)
 option(TS_BUILD_DOCS   "Add the Doxygen documentation target"   OFF)
-option(TS_INSTALL      "Generate the install and package rules" ${PROJECT_IS_TOP_LEVEL})
+option(TS_BUILD_CAPI   "Build the C interface, tabulasonora_c"  OFF)
+option(TS_FETCH_JSON   "Fetch nlohmann_json instead of finding it" OFF)
+option(TS_INSTALL     "Generate the install and package rules" ${PROJECT_IS_TOP_LEVEL})
 
 # ---------------------------------------------------------------------------------------------
 # Numeric semantics. These are not tuning knobs -- they are correctness requirements.
@@ -118,8 +120,10 @@ endif()
 
 # The web build runs under the Emscripten toolchain, where vcpkg is not in play. The one base
 # dependency is header-only, so it is fetched directly; OVERRIDE_FIND_PACKAGE satisfies the
-# find_package(nlohmann_json) in src/ without touching it.
-if(TS_BUILD_WEB AND EMSCRIPTEN)
+# find_package(nlohmann_json) in src/ without touching it. TS_FETCH_JSON asks for the same outside
+# the web build -- for a host that drives this build from its own (a Cargo build script, say) and
+# has no vcpkg to offer.
+if((TS_BUILD_WEB AND EMSCRIPTEN) OR TS_FETCH_JSON)
     include(FetchContent)
     FetchContent_Declare(nlohmann_json
         URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
@@ -136,6 +140,12 @@ endif()
 find_package(ZLIB)
 
 add_subdirectory(src)
+
+# The C interface: a handle-based layer for hosts that can only call through a C ABI. Off by
+# default -- a C++ host has no use for it.
+if(TS_BUILD_CAPI)
+    add_subdirectory(src/capi)
+endif()
 
 if(TS_BUILD_CLI)
     add_subdirectory(apps/cli)
@@ -210,7 +220,7 @@ if(TS_INSTALL)
 
     install(DIRECTORY include/tabulasonora
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        FILES_MATCHING PATTERN "*.hpp")
+        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 
     install(EXPORT TabulaSonoraTargets
         FILE TabulaSonoraTargets.cmake

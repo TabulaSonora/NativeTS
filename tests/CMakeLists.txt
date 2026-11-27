@@ -43,6 +43,11 @@ target_link_libraries(ts_tests
         ts::warnings
         Catch2::Catch2WithMain)
 
+if(TS_BUILD_CAPI)
+    target_sources(ts_tests PRIVATE c_api_tests.cpp)
+    target_link_libraries(ts_tests PRIVATE ts::tabulasonora_c)
+endif()
+
 # The tests reach into the implementation the way the upstream suite does: the vector kernels and
 # the fixed-point helpers are internals whose whole claim is that they match a reference, and that
 # has to be asserted directly rather than inferred from a render.
