@@ -5215,6 +5215,16 @@ InsertionEffect::InsertionEffect(const RomImage& rom) : impl_(std::make_unique<I
     impl_->reverb_taps[1] = 4800;
     impl_->select_key(0x0155);
     impl_->select_key(0x0000);
+    // The factory parameter latches (shadow) hold the EFX Reverb's defaults, not the Thru params
+    // the power-on select just left. Restore them after the selects so the register file and tap
+    // program stay as verified, but a fresh type select compares its defaults against the factory
+    // latches — which is what keeps GTR Multi 3's type/mode bank branches quiet on select.
+    for (const auto& rec : impl_->directory) {
+        if (rec.type_key == 0x0155) {
+            std::copy(rec.defaults.begin(), rec.defaults.end(), impl_->shadow.begin());
+            break;
+        }
+    }
 }
 
 InsertionEffect::~InsertionEffect() = default;
