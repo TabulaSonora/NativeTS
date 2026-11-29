@@ -157,6 +157,26 @@ constexpr std::int64_t gm2_p17_curve_offset = file_offset(0x18198BCE0); // u8  -
 constexpr std::int64_t gm2_p15_curve_offset = file_offset(0x18198C060); // u16 -> 0x18D
 constexpr std::int64_t gm2_amp_bank_offset = file_offset(0x1818969E0);
 constexpr std::int64_t gm2_eq_bank_offset = file_offset(0x181896A38);
+
+/// GTR Multi 3 (`fx_param_apply_4ab60`). Most of its curves are the ones above — the level,
+/// drive, gain triples, amp switches and the OD type bank are all shared; these are the tables
+/// it alone reads.
+constexpr std::int64_t gm3_comp_switch_a_offset = file_offset(0x1819863F4); // u8[2] -> 0xDF
+constexpr std::int64_t gm3_comp_switch_b_offset = file_offset(0x181897384); // u8[2] -> 0xE0
+constexpr std::int64_t gm3_comp_switch_c_offset = file_offset(0x181897404); // u8[2] -> 0xC0
+constexpr std::int64_t gm3_comp_ratio_offset = file_offset(0x1819863A4);    // u16[2] -> 0xC2
+constexpr std::int64_t gm3_comp_curve_a_offset = file_offset(0x18198BD60);  // u16 -> 0xD0, type 0
+constexpr std::int64_t gm3_comp_curve_b_offset = file_offset(0x18198BEE0);  // u16 -> 0xC6, type 1
+constexpr std::int64_t gm3_chorus_bank_offset = file_offset(0x181896A58);
+constexpr std::int64_t gm3_delay_tap_offset = file_offset(0x18198C610);     // u16 + 0x4000 -> read index
+constexpr std::int64_t gm3_delay_level_offset = file_offset(0x18198C590);   // u8 -> 0x1D8
+
+/// The registers the OD type bank programs in GTR Multi 3, in the handler's write order. The
+/// tables are the OD / OD2 pair's (`od2_bank`); only the destinations differ.
+constexpr std::array<int, 19> gm3_od_bank_registers{{
+    0x86, 0x89, 0x6F, 0x70, 0x71, 0x74, 0x73, 0x72, 0x77, 0x76,
+    0x75, 0xA2, 0xA1, 0xA0, 0xA5, 0xA4, 0xA3, 0xA6, 0xA7,
+}};
 /// Where its OD type pours the shared nineteen-value bank: raw `fx_reg_write` indices, in the same
 /// order as `od2_bank_tables`, so only the destinations differ from the OD / OD2 chains'.
 constexpr std::array<int, 19> gm2_bank_registers{
@@ -1757,6 +1777,280 @@ void guitar_multi_2_sample(float in_left,
     out_left = c[0x176] * left + 1e-08F;
 }
 
+/// `fx_algo_guitar_multi_3` @ 0x180021820 — dispatch 55, GTR Multi 3.
+///
+/// The second guitar multi, and a longer chain than GTR Multi 2: compressor, balance stage,
+/// overdrive with the shared clipper, a phaser built from the allpass bank, and a two-voice
+/// chorus/delay off one wavetable LFO pair. Straight-line like its sibling — nothing repeats.
+///
+/// Two things here are new against the other transcriptions:
+///
+/// The balance clamp after the compressor detector (`fx_stereo_balance_clamp` @ 0x18000A6E0)
+/// caps each gain at 1.95 and then their sum at 2, in that order, and the second cap is written
+/// `2 - g2 < g` rather than `g + g2 > 2` — the same inequality, but the subtraction is the form
+/// the engine evaluates, so it is the form kept here.
+///
+/// The delay read index is a handler-set global in the engine (`DAT_181a0f0e4`: parameter 0x10's
+/// curve value plus 0x4000). It arrives as `read_index`, and the line is written at the fixed
+/// float index 0x4000, so the read is `read_index - 0x4000` samples behind the write.
+void guitar_multi_3_sample(float in_left,
+                           float in_right,
+                           float& out_left,
+                           float& out_right,
+                           Tape& a,
+                           Tape& b,
+                           const float* c,
+                           int read_index) noexcept
+{
+    const auto clamp_unit = [](float x) noexcept {
+        const float v = x + 1e-08F;
+        return v > 1.0F ? 1.0F : (v < -1.0F ? -1.0F : v);
+    };
+
+    a.at(0x1F8) = in_right;
+    float f4 = c[0] * a.at(0x1E0) + 1e-08F;
+    float f6 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f4;
+    a.at(0x1D4) = f6;
+    f4 = f4 * c[3] + 1e-08F;
+    a.at(0x1D4) = f4;
+    a.at(0x1F8) = c[4] * f6 + 1e-08F;
+    out_right = c[6] * f4 + 1e-08F;
+
+    // ---- compressor detector ------------------------------------------------------------------
+    float f5 = c[0x0B] * 0.5F + 5e-06F + c[0x0D] * 0.5F + c[0x0E] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f5;
+    f5 = c[0x11] * f5 + c[0x12] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f5;
+    float f7 = c[0x15] * f5 + c[0x14] * 0.5F + 1e-08F;
+    a.at(0x1D8) = f7;
+    float t = f7 * c[0x18];
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    float ka = 0.0F;
+    float kb = 0.0F;
+    if (c[0x19] * 0.5F + t < 0.0F) {
+        ka = c[0x1F];
+        kb = c[0x22];
+    } else {
+        ka = c[0x29];
+        kb = c[0x2C];
+    }
+    a.at(0x1D8) = (ka + 1e-05F) * f7 + 5e-06F + kb * 0.5F + 1e-08F;
+
+    // `g` / `g2` stand in for the engine's `DAT_181a6f924` / `_DAT_181a6f92c` scratch pair.
+    float g = (c[0x31] + 1e-05F) * a.at(0x1D8) + a.at(0x3C) * 1e-05F + a.at(0x3C) * c[0x33]
+              + 1e-08F;
+    a.at(0x38) = g;
+    f7 = c[0x36] * a.at(0x38) + 1e-08F;
+    a.at(0x1D4) = f7;
+    f7 = (c[0x3A] + 1e-05F) * f7 + 5e-06F + c[0x3D] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f7;
+    float f8 = c[0x44] * a.at(0x1FC) + c[0x45] * a.at(0x1F8) + 1e-08F;
+    f5 = c[0x40] * f7 + 5e-06F + c[0x43] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f5;
+    a.at(0x1FC) = f8;
+    float g2 = (c[0x47] + 1e-05F) * f5 + 1e-08F;
+    g = std::clamp(g, 0.0F, 1.95F);
+    g2 = std::clamp(g2, 0.0F, 1.95F);
+    if (2.0F - g2 < g) {
+        g2 = 2.0F - g;
+    }
+
+    // ---- balance stage ------------------------------------------------------------------------
+    f5 = c[0x48] * f8 + 1e-08F;
+    a.at(0x1D4) = f5;
+    a.at(0x40) = c[0x4B] * f5 + 1e-08F;
+    const float old48 = a.at(0x48);
+    const float old4c = a.at(0x4C);
+    float f9 = c[0x4E] * a.at(0x40) + c[0x4F] * a.at(0x44) + old48 * 1e-05F + old48 * c[0x51]
+               + 1e-08F;
+    a.at(0x1D4) = f9;
+    const float old20 = a.at(0x20);
+    float f10 = c[0x53] * old4c + f9 * 1e-05F + f9 * g2 + 1e-08F;
+    a.at(0x1D4) = f10;
+    const float old110 = a.at(0x110);
+    float f11 = old48 * c[0x57] + f10 * 1e-05F + f10 * g + 1e-08F;
+    a.at(0x44) = f11;
+    f5 = f11 * 1e-05F + old4c * c[0x5B] + f11 * g + 1e-08F;
+    a.at(0x48) = f5;
+    f8 = c[0x60] * f5 + f11 * c[0x5F] + 1e-08F;
+    a.at(0x1D4) = f8;
+
+    // ---- overdrive ----------------------------------------------------------------------------
+    f9 = c[0x63] * f8 + 1e-08F;
+    a.at(0x1D4) = f9;
+    f10 = c[0x66] * f9 + c[0x5F] * f5 + 1e-08F;
+    a.at(0x1D4) = f10;
+    float f12 = f10 * 1e-05F + old20 * c[0x68] + f10 * c[0x6A] + 1e-08F;
+    a.at(0x104) = f12;
+    float f14 = f12 * c[0x6F] + c[0x70] * a.at(0x108) + a.at(0x10C) * c[0x71] + 1e-08F;
+    a.at(0x108) = f14;
+    f11 = c[0x74] * f14 + a.at(0x10C) * c[0x73] + old110 * c[0x72] + 1e-08F;
+    a.at(0x10C) = f11;
+    a.at(0x1C) = f12 * 1e-05F + old20 * c[0x6C] + f12 * c[0x6E] + 1e-08F;
+    f11 = old110 * c[0x76] + c[0x75] * a.at(0x114) + c[0x77] * f11 + 1e-08F;
+    a.at(0x110) = f11;
+    for (const int k : {0x7A, 0x7D, 0x80, 0x83, 0x86}) {
+        f11 = c[k] * f11 + 1e-08F;
+        a.at(0x1D4) = f11;
+    }
+    a.at(0x134) = clamp_unit(c[0x89] * f11);
+    t = c[0x8C] * a.at(0x134);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    f11 = c[0x8D] * 0.5F + t;
+    a.at(0x1D4) = f11 + 1e-08F;
+    if (f11 < 0.0F) {
+        a.at(0x1D4) = c[0x92] * 1.52588e-05F + 1e-08F;
+    }
+    f5 = c[0x96] * a.at(0x1D4) + c[0x97] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f5;
+    g = c[0x9A] * f5 + c[0x99] * 0.5F + 1e-08F;
+    a.at(0x118) = (a.at(0x134) * 1e-05F - g * a.at(0x134)) + 1e-08F;
+
+    // ---- phaser: the allpass bank ---------------------------------------------------------------
+    f5 = c[0xA1] * a.at(0x11C) + c[0xA0] * a.at(0x120) + c[0xA2] * a.at(0x118) + 1e-08F;
+    a.at(0x11C) = f5;
+    f10 = c[0xA3] * a.at(0x124) + c[0xA4] * a.at(0x120) + c[0xA5] * f5 + c[0xA6] * a.at(0x128)
+          + c[0xA7] * a.at(0x12C) + 1e-08F;
+    a.at(0x124) = f10;
+    const float old150 = a.at(0x150);
+    a.at(0x148) = c[0xAA] * f10 + 1e-08F;
+    f9 = (c[0xAC] + 1e-05F) * a.at(0x14C) + a.at(0x148) * 1e-05F + a.at(0x148) * c[0xAE]
+         + old150 * 1e-05F + old150 * c[0xB0] + 1e-08F;
+    a.at(0x14C) = f9;
+    const float olde8 = a.at(0xE8);
+    const float old60 = a.at(0x60);
+    const float oldf8 = a.at(0xF8);
+    f10 = old150 * c[0xB2] + old150 * 1e-05F + f9 * 1e-05F + f9 * c[0xB4]
+          + a.at(0x154) * 1e-05F + a.at(0x154) * c[0xB6] + 1e-08F;
+    a.at(0x1D4) = f10;
+    f12 = c[0xB9] * f10 + 1e-08F;
+    a.at(0x150) = f12;
+    a.at(0x58) = f12;
+    f5 = (c[0xBB] + 1e-05F) * a.at(0x5C) + c[0xBC] * f12 + a.at(0x58) * 1e-05F
+         + a.at(0x58) * c[0xBE] + old60 * 1e-05F + old60 * c[0xC0] + 1e-08F;
+    a.at(0x5C) = f5;
+    a.at(0xEC) = (c[0xC2] + 1e-05F) * olde8 + c[0xC3] * a.at(0xF0) + 1e-08F;
+    const float old6c = a.at(0x6C);
+    f10 = olde8 * c[0xC5] + c[0xC4] * f5 + 1e-08F;
+    a.at(0x1D4) = f10;
+    a.at(0x64) = c[0xC8] * f10 + c[0xC7] * a.at(0xEC) + 1e-08F;
+    f10 = a.at(0x64);
+    a.at(0xE4) = f10 * 1e-05F + olde8 * c[0xCA] + f10 * c[0xCC] + 1e-08F;
+    f12 = c[0xDA] * a.at(0x100) + (c[0xD9] + 1e-05F) * oldf8 + 1e-08F;
+    f9 = c[0xCF] * a.at(0xE4) + (c[0xCE] + 1e-05F) * f10 + a.at(0x68) * 1e-05F
+         + a.at(0x68) * c[0xD1] + old6c * 1e-05F + old6c * c[0xD3] + a.at(0x70) * 1e-05F
+         + a.at(0x70) * c[0xD5] + a.at(0x74) * 1e-05F + a.at(0x74) * c[0xD7] + 1e-08F;
+    a.at(0x6C) = f9;
+    a.at(0xFC) = f12;
+    f5 = oldf8 * c[0xDC] + c[0xDB] * f9 + 1e-08F;
+    a.at(0x1D4) = f5;
+    f8 = c[0xDF] * f5 + c[0xDE] * a.at(0xFC) + 1e-08F;
+    a.at(0x1D4) = f8;
+    a.at(0x74) = f12;
+    a.at(0xF4) = f8 * 1e-05F + oldf8 * c[0xE1] + f8 * c[0xE3] + 1e-08F;
+    f8 = (c[0xE5] + 1e-05F) * f12 + c[0xE6] * a.at(0xF4) + a.at(0xE0) * 1e-05F
+         + a.at(0xE0) * c[0xE8] + 1e-08F;
+    a.at(0x1D4) = f8;
+    f5 = c[0xEB] * f8 + a.at(0x58) * c[0xEA] + 1e-08F;
+    a.at(0x1D4) = f5;
+    f5 = c[0xEE] * f5 + c[0xED] * a.at(0x104) + 1e-08F;
+    a.at(0x1D4) = f5;
+    f8 = c[0xF2] * f5 + 1e-08F;
+    a.at(0x1FC) = f8;
+    a.at(0x1F8) = f8;
+    const float old28 = a.at(0x28);
+    f6 = c[0xF4] * a.at(0x164) + 1e-08F;
+    a.at(0x1D4) = f6;
+    f5 = c[0xF7] * f6 + c[0xF6] * f8 + 1e-08F;
+    a.at(0x1D4) = f5;
+    f6 = f5 * 1e-05F + old28 * c[0xF9] + f5 * c[0xFB] + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x24) = f6 * 1e-05F + old28 * c[0xFD] + f6 * c[0xFF] + 1e-08F;
+
+    // ---- chorus / delay -------------------------------------------------------------------------
+    // The LFO, then two voices off it, each squaring its own rectified phase before the table
+    // read — the same shape GTR Multi 2's chorus uses.
+    a.at(0x158) = phase_wrap(c[0x100] * a.at(0x15C) + 4.8828e-09F + c[0x102] * 0.00048828F);
+    t = c[0x105] * a.at(0x158);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    f5 = t + 1e-08F;
+    b.tap(0) = f6 * c[0x104] + 1e-08F;
+    g = f5;
+    a.at(0x1D4) = f5;
+    f10 = f5 * g + f5 * 1e-05F + 1e-08F;
+    a.at(0x1D8) = f10;
+    f11 = c[0x10D] * f10 + c[0x10C] * f5 + 1e-08F;
+    a.at(0x1D4) = f11;
+    TableTap tap = wavetable_tap(phase_wrap(f11 * 1e-05F + c[0x10F] * 0.015625F + f11 * c[0x111]), b);
+    a.at(0x1EC) = tap.next;
+    g = tap.fraction;
+    f10 = g * a.at(0x1EC);
+    a.at(0x1E8) = tap.sample;
+    const float half = c[0x12A] * 0.5F + 5.0099998e-06F;
+    a.at(0x160) = a.at(0x1E8) * c[0x127] + f10 - g * a.at(0x1E8) + 1e-08F;
+    a.at(0x1D4) = half;
+    const float old1fc = a.at(0x1FC);
+    a.at(0x1FC) = c[0x12B] * old1fc + c[0x12C] * a.at(0x160) + 1e-08F;
+
+    // The second voice offsets from the first's phase, not from the accumulator.
+    a.at(0x1D4) = phase_wrap(c[0x12E] * half + c[0x12D] * a.at(0x158));
+    t = c[0x131] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    f5 = t + 1e-08F;
+    g = f5;
+    a.at(0x1D4) = f5;
+    f10 = f5 * g + f5 * 1e-05F + 1e-08F;
+    a.at(0x1D8) = f10;
+    f11 = c[0x139] * f10 + c[0x138] * f5 + 1e-08F;
+    a.at(0x1D4) = f11;
+    tap = wavetable_tap(phase_wrap(f11 * 1e-05F + c[0x13B] * 0.015625F + f11 * c[0x13D]), b);
+    const float old30 = a.at(0x30);
+    a.at(0x1EC) = tap.next;
+    g = tap.fraction;
+    f10 = g * a.at(0x1EC);
+    a.at(0x1E8) = tap.sample;
+    f11 = a.at(0x1E8) * c[0x153] + f10 - g * a.at(0x1E8) + 1e-08F;
+    a.at(0x1D4) = f11;
+    f11 = c[0x157] * f11 + c[0x156] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1F8) = f11;
+    f5 = c[0x158] * a.at(0x184) + c[0x159] * a.at(0x1FC) + c[0x15A] * f11 + 1e-08F;
+    a.at(0x1D4) = f5;
+    f9 = old30 * c[0x15C] + f5 * 1e-05F + f5 * c[0x15E] + 1e-08F;
+    a.at(0x1D4) = f9;
+    a.at(0x2C) = old30 * c[0x160] + f9 * 1e-05F + c[0x162] * f9 + 1e-08F;
+    b.tap(0x4000) = c[0x163] * f9 + 1e-08F;
+    a.at(0x1E8) = b.tap(read_index);
+    f6 = a.at(0x1E8) * c[0x166] + 1e-08F;
+    a.at(0x180) = f6;
+
+    // ---- output mix -----------------------------------------------------------------------------
+    // `dsp_store` and `dsp_mul` carry no epsilon; only the `dsp_add_eps` nodes do. The mix reads
+    // the 0x1D4 scratch back between the two gains, so the epsilon lands inside the product.
+    const float store = c[0x16A] * a.at(0x1F8) + f6 * c[0x16B];
+    a.at(0x1E4) = f6 * c[0x169] + c[0x168] * a.at(0x1FC) + 1e-08F;
+    a.at(0x1DC) = store + 1e-08F;
+    float left = a.at(0x1E4) * c[0x170];
+    a.at(0x1F8) = in_left;
+    const float left_in = a.at(0x1F8) * c[0x171];
+    a.at(0x1D4) = left + 1e-08F;
+    a.at(0x1D4) = left_in + 1e-08F;
+    left = a.at(0x1D4) * c[0x173];
+    a.at(0x1D4) = left + 1e-08F;
+    const float right = a.at(0x1D4) * c[0x174];
+    a.at(0x1D4) = right + 1e-08F;
+    a.at(0x1F8) = right + 1e-08F;
+    out_left = left + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -1768,6 +2062,7 @@ enum class Processor {
     hexa_chorus, ///< dispatch 12 — six chorus voices off one delay line
     space_d, ///< dispatch 14 — two voices, one per half of the line
     guitar_multi_2, ///< dispatch 58 — compressor, overdrive, amp simulator, chorus
+    guitar_multi_3, ///< dispatch 55 — compressor, balance, overdrive, phaser, chorus/delay
     efx_reverb, ///< dispatch 0x19, with the inverted output routing
     passthrough, ///< not transcribed yet: signal passes unchanged
 };
@@ -1797,6 +2092,8 @@ enum class Processor {
         return Processor::space_d;
     case 58:
         return Processor::guitar_multi_2;
+    case 55:
+        return Processor::guitar_multi_3;
     default:
         return Processor::passthrough;
     }
@@ -1867,6 +2164,25 @@ struct InsertionEffect::Impl {
     std::uint8_t gm2_cab_switch_latch = 0;
     std::uint8_t gm2_eq_q_latch = 0;
     std::uint8_t gm2_chorus_switch_latch = 0;
+
+    // GTR Multi 3.
+    std::array<std::uint8_t, 2> gm3_comp_switch_a{};
+    std::array<std::uint8_t, 2> gm3_comp_switch_b{};
+    std::array<std::uint8_t, 2> gm3_comp_switch_c{};
+    std::array<std::uint16_t, 2> gm3_comp_ratio{};
+    std::array<std::uint16_t, 128> gm3_comp_curve_a{};
+    std::array<std::uint16_t, 128> gm3_comp_curve_b{};
+    std::array<std::uint16_t, amp_bank_register_count> gm3_chorus_bank{};
+    std::array<std::uint16_t, 128> gm3_delay_tap{};
+    std::array<std::uint8_t, 128> gm3_delay_level{};
+    std::uint8_t gm3_comp_type_latch = 0;
+    std::uint8_t gm3_od_switch_latch = 0;
+    std::uint8_t gm3_amp_switch_latch = 0;
+    std::uint8_t gm3_od_type_latch = 0;
+    std::uint8_t gm3_chorus_type_latch = 0;
+    std::uint8_t gm3_chorus_switch_latch = 0;
+    std::uint8_t gm3_delay_switch_latch = 0;
+    int gm3_delay_read_index = 0x4000;
 
     std::array<std::uint8_t, 2> od2_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_type_latch{};
@@ -1950,6 +2266,8 @@ struct InsertionEffect::Impl {
     void apply_guitar_multi_2();
     void gm2_drive_pair();
     void gm2_chorus_level();
+    void apply_guitar_multi_3();
+    void gm3_drive_pair();
     void bank_load(const std::array<std::uint16_t, bank_register_count>& registers_,
                    std::uint8_t frequency,
                    std::uint8_t q,
@@ -2156,6 +2474,15 @@ void InsertionEffect::Impl::load_tables(const RomImage& rom)
     read_u16s(gm2_p15_curve_offset, gm2_p15_curve);
     read_u16s(gm2_amp_bank_offset, gm2_amp_bank);
     read_u16s(gm2_eq_bank_offset, gm2_eq_bank);
+    read_u8s(gm3_comp_switch_a_offset, gm3_comp_switch_a);
+    read_u8s(gm3_comp_switch_b_offset, gm3_comp_switch_b);
+    read_u8s(gm3_comp_switch_c_offset, gm3_comp_switch_c);
+    read_u16s(gm3_comp_ratio_offset, gm3_comp_ratio);
+    read_u16s(gm3_comp_curve_a_offset, gm3_comp_curve_a);
+    read_u16s(gm3_comp_curve_b_offset, gm3_comp_curve_b);
+    read_u16s(gm3_chorus_bank_offset, gm3_chorus_bank);
+    read_u16s(gm3_delay_tap_offset, gm3_delay_tap);
+    read_u8s(gm3_delay_level_offset, gm3_delay_level);
     read_u16s(reverb_time_curve_offset, rev_time_curve);
     read_u16s(reverb_feedback_a_offset, rev_feedback_a);
     read_u16s(reverb_feedback_b_offset, rev_feedback_b);
@@ -2247,6 +2574,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::guitar_multi_2:
         apply_guitar_multi_2();
+        break;
+    case Processor::guitar_multi_3:
+        apply_guitar_multi_3();
         break;
     case Processor::efx_reverb:
         apply_efx_reverb();
@@ -2803,6 +3133,228 @@ void InsertionEffect::Impl::gm2_chorus_level()
         static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[0x12]), 0, 0x7F));
     registers.write_slew(0x1B8, level_curve[v]);
     registers.write_slew(0x1E3, level_curve[v]);
+}
+
+/// `fx_param_apply_4ab60` @ 0x18004AB60 — GTR Multi 3's twenty parameters.
+///
+/// The chain is compressor, balance, overdrive, phaser, chorus/delay, and the handler spends the
+/// shared curves on its own registers: the same level curve, drive pair, gain triples, amp
+/// switches and OD type bank the other types use, plus the compressor's own switch/ratio tables
+/// and the delay's tap and level curves. The OD type bank's destinations are `gm3_od_bank_registers`;
+/// the tables themselves are the OD / OD2 pair's.
+///
+/// The drive pair's second curve is chosen **inverted against GTR Multi 2**: alternate when the
+/// OD type is 1, the Overdrive curve otherwise. Both the type branch and the always-refreshed
+/// tail use that same test.
+void InsertionEffect::Impl::apply_guitar_multi_3()
+{
+    apply_common_tail();
+
+    if (changed(0x13)) {
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+        shadow[0x13] = params[0x13];
+    }
+
+    // ---- compressor ---------------------------------------------------------------------------
+    if (params[0] < 2) {
+        gm3_comp_type_latch = params[0];
+    } else {
+        params[0] = gm3_comp_type_latch;
+    }
+    if (changed(0)) {
+        registers.write_slew(0xDF, gm3_comp_switch_a[params[0]]);
+        registers.write_slew(0xE0, gm3_comp_switch_b[params[0]]);
+        registers.write_slew(0xC0, gm3_comp_switch_c[params[0]]);
+        registers.write16(0xC2, gm3_comp_ratio[params[0]]);
+        if (params[0] == 0) {
+            registers.write16(0xC6, 0x2000);
+            registers.write16(0xD0, gm3_comp_curve_a[params[2]]);
+        } else {
+            registers.write16(0xD0, 0x8000);
+            registers.write16(0xC6, gm3_comp_curve_b[params[2]]);
+        }
+        shadow[0] = gm3_comp_type_latch;
+    }
+    if (changed(2)) {
+        if (params[0] == 0) {
+            registers.write16(0xC6, 0x2000);
+            registers.write16(0xD0, gm3_comp_curve_a[params[2]]);
+        } else {
+            registers.write16(0xD0, 0x8000);
+            registers.write16(0xC6, gm3_comp_curve_b[params[2]]);
+        }
+        shadow[2] = params[2];
+    }
+
+    // ---- overdrive switches -------------------------------------------------------------------
+    if (params[3] < 2) {
+        gm3_od_switch_latch = params[3];
+    } else {
+        params[3] = gm3_od_switch_latch;
+    }
+    if (changed(3)) {
+        registers.write_slew(0xE6, amp_switch_a[params[3]]);
+        registers.write_slew(0xE5, amp_switch_b[params[3]]);
+        shadow[3] = gm3_od_switch_latch;
+    }
+    if (params[7] < 2) {
+        gm3_amp_switch_latch = params[7];
+    } else {
+        params[7] = gm3_amp_switch_latch;
+    }
+    if (changed(7)) {
+        registers.write_slew(0x16B, amp_switch_a[params[7]]);
+        registers.write_slew(0x16A, amp_switch_b[params[7]]);
+        shadow[7] = gm3_amp_switch_latch;
+    }
+
+    // ---- overdrive type -------------------------------------------------------------------------
+    if (params[4] < 2) {
+        gm3_od_type_latch = params[4];
+    } else {
+        params[4] = gm3_od_type_latch;
+    }
+    if (changed(4)) {
+        registers.write_slew(0x16E, 0);
+        registers.write_slew(0x16D, 0);
+        registers.write_index_byte(0x66, 0);
+        registers.write_index_byte(0x65, 0);
+        for (std::size_t i = 0; i < gm3_od_bank_registers.size(); ++i) {
+            registers.write_index_byte(gm3_od_bank_registers[i], od2_bank[i][gm3_od_type_latch]);
+        }
+        gm3_drive_pair();
+        registers.write_index_byte(0x66, amp_switch_a[params[3]]);
+        registers.write_index_byte(0x65, amp_switch_b[params[3]]);
+        registers.write_slew(0x16E, amp_switch_a[params[0x0A]]);
+        registers.write_slew(0x16D, amp_switch_b[params[0x0A]]);
+        shadow[4] = gm3_od_type_latch;
+    }
+
+    // ---- phaser: the chorus-type bank and the two gain triples ----------------------------------
+    if (params[6] < 4) {
+        gm3_chorus_type_latch = params[6];
+    } else {
+        params[6] = gm3_chorus_type_latch;
+    }
+    if (changed(6)) {
+        amp_bank_program(gm3_chorus_bank, gm3_chorus_type_latch, params[7]);
+        shadow[6] = gm3_chorus_type_latch;
+    }
+    if (changed(8)) {
+        const std::size_t v = params[8];
+        registers.write16(0x12D, low_gain_f[v]);
+        registers.write16(0x12B, low_gain_d[v]);
+        registers.write16(0x12F, low_gain_h[v]);
+        shadow[8] = params[8];
+    }
+    if (changed(9)) {
+        const std::size_t v = params[9];
+        registers.write_slew(0x139, 0);
+        registers.write16(0x133, high_gain_f[v]);
+        registers.write16(0x131, high_gain_d[v]);
+        registers.write16(0x135, high_gain_h[v]);
+        shadow[9] = params[9];
+        registers.write_slew(0x139, 0x7F);
+    }
+
+    // ---- chorus ---------------------------------------------------------------------------------
+    if (params[0x0A] < 2) {
+        gm3_chorus_switch_latch = params[0x0A];
+    } else {
+        params[0x0A] = gm3_chorus_switch_latch;
+    }
+    if (changed(0x0A)) {
+        registers.write_slew(0x16E, amp_switch_a[params[0x0A]]);
+        registers.write_slew(0x16D, amp_switch_b[params[0x0A]]);
+        shadow[0x0A] = gm3_chorus_switch_latch;
+    }
+
+    // ---- delay ----------------------------------------------------------------------------------
+    if (params[0x0B] < 2) {
+        gm3_delay_switch_latch = params[0x0B];
+    } else {
+        params[0x0B] = gm3_delay_switch_latch;
+    }
+    if (changed(0x0B)) {
+        registers.write_slew(0x1AC, 0);
+        registers.write_slew(0x1D7, 0);
+        registers.write_slew(0x177, 0);
+        for (const int index : {0xF4, 0x10D, 0x139}) {
+            registers.write_index_byte(index, amp_switch_a[params[0x0B]]);
+        }
+        for (const int index : {0x10C, 0x12E, 0x138}) {
+            registers.write_index_byte(index, amp_switch_b[params[0x0B]]);
+        }
+        shadow[0x0B] = gm3_delay_switch_latch;
+        registers.write_slew(0x177, gm2_p17_curve[params[0x0E]]);
+        registers.write_slew(0x1AC, level_curve[params[0x0F]]);
+        registers.write_slew(0x1D7, level_curve[params[0x0F]]);
+    }
+    if (changed(0x0C)) {
+        registers.write16(0x181, gm2_p15_curve[params[0x0C]]);
+        shadow[0x0C] = params[0x0C];
+    }
+    if (changed(0x0D)) {
+        registers.write_slew(0x1AC, 0);
+        registers.write_slew(0x1D7, 0);
+        registers.write_slew(0x177, 0);
+        const auto depth = static_cast<std::uint16_t>(chorus_depth[params[0x0D]] >> 4);
+        registers.write16(0x190, depth);
+        registers.write16(0x1BC, depth);
+        shadow[0x0D] = params[0x0D];
+        registers.write_slew(0x177, gm2_p17_curve[params[0x0E]]);
+        registers.write_slew(0x1AC, level_curve[params[0x0F]]);
+        registers.write_slew(0x1D7, level_curve[params[0x0F]]);
+    }
+    if (changed(0x0E)) {
+        registers.write_slew(0x177, gm2_p17_curve[params[0x0E]]);
+        shadow[0x0E] = params[0x0E];
+    }
+    if (changed(0x0F)) {
+        registers.write_slew(0x1AC, level_curve[params[0x0F]]);
+        registers.write_slew(0x1D7, level_curve[params[0x0F]]);
+        shadow[0x0F] = params[0x0F];
+    }
+    if (changed(0x10)) {
+        registers.write_slew(0x1E9, 0);
+        registers.write_slew(0x1EB, 0);
+        registers.write_slew(0x1D8, 0);
+        shadow[0x10] = params[0x10];
+        gm3_delay_read_index = gm3_delay_tap[params[0x10]] + 0x4000;
+        registers.write_slew(0x1D8, gm3_delay_level[params[0x11]]);
+        registers.write_slew(0x1E9, level_curve[params[0x12]]);
+        registers.write_slew(0x1EB, level_curve[params[0x12]]);
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x1D8, gm3_delay_level[params[0x11]]);
+        shadow[0x11] = params[0x11];
+    }
+    if (changed(0x12)) {
+        registers.write_slew(0x1E9, level_curve[params[0x12]]);
+        registers.write_slew(0x1EB, level_curve[params[0x12]]);
+        shadow[0x12] = params[0x12];
+    }
+
+    // Always refreshed: the compressor makeup and the drive pair carry the block's control
+    // offsets, which are zero here for the same reason they are in every other handler.
+    const auto v = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[1]), 0, 0x7F));
+    registers.write_slew(0x8D, level_curve[v]);
+    registers.write_slew(0x8E, level_curve[v]);
+    shadow[1] = params[1];
+    gm3_drive_pair();
+    shadow[5] = params[5];
+}
+
+/// The drive pair, `0xFA` and `0x12A`. The second curve's test is inverted against GTR Multi 2:
+/// alternate when the OD type is 1, the Overdrive curve otherwise.
+void InsertionEffect::Impl::gm3_drive_pair()
+{
+    const auto v = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[5]), 0, 0x7F));
+    const std::uint8_t second = params[4] == 1 ? od2_drive_alt[v] : drive_b[v];
+    registers.write_pair(0xFA, drive_a[v], 0x12A, second);
 }
 
 void InsertionEffect::Impl::apply_overdrive()
@@ -3582,6 +4134,15 @@ void InsertionEffect::process(std::span<const float> in_left,
                                   impl.tape_a,
                                   impl.tape_b,
                                   coef);
+        } else if (impl.processor == Processor::guitar_multi_3) {
+            guitar_multi_3_sample(in_left[n] + in_left[n],
+                                  in_right[n] + in_right[n],
+                                  left,
+                                  right,
+                                  impl.tape_a,
+                                  impl.tape_b,
+                                  coef,
+                                  impl.gm3_delay_read_index);
         } else if (impl.processor == Processor::rotary) {
             rotary_sample(in_left[n] + in_left[n],
                           in_right[n] + in_right[n],
