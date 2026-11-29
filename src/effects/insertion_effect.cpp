@@ -178,6 +178,14 @@ constexpr std::int64_t aw_mode_switch_offset = file_offset(0x1818F2804);    // u
 constexpr std::int64_t aw_mode_curve_offset = file_offset(0x181986384);     // u16[2] -> 0xE1
 constexpr std::int64_t aw_mode_byte_offset = file_offset(0x181986824);      // u8[2] -> 0x60
 
+/// Gate Reverb (`fx_param_apply_48b40`). A 24-register bank stored as (reg, 0) u16 pairs, four
+/// per-type byte tables reached through a pointer array, and 24 character tap tables (128 u16
+/// each) likewise. The LPF, p16 and gain/level curves are the EFX Reverb's, shared.
+constexpr std::int64_t gr_bank_regs_offset = file_offset(0x181896940);      // 24 u16 at stride 4
+constexpr std::int64_t gr_type_bytes_pointers = file_offset(0x1818968C0);   // 4 ptrs -> 24 bytes
+constexpr std::int64_t gr_tap_table_pointers = file_offset(0x181896800);    // 24 ptrs -> 128 u16
+constexpr int gr_tap_count = 25;
+
 /// The registers the OD type bank programs in GTR Multi 3, in the handler's write order. The
 /// tables are the OD / OD2 pair's (`od2_bank`); only the destinations differ.
 constexpr std::array<int, 19> gm3_od_bank_registers{{
@@ -2210,6 +2218,156 @@ void auto_wah_sample(float in_left,
     out_left = c[0x176] * f8 + 1e-08F;
 }
 
+/// `fx_algo_gate_reverb` @ 0x18001E7C0 — dispatch 26, Gate Reverb.
+///
+/// A reverb with a gated early-reflection cluster feeding two twelve-tap diffuse sums, then the
+/// shared output filters. The early reflections use fixed delay indices (0x1395/0x150F/0x157E/
+/// 0x15CB read, 0x1000/0x1396/0x1510/0x157F/0x2000 written); the diffuse sums read the 25
+/// handler-programmed taps `t[0..24]` (`DAT_181a0f07c…0f0dc`). `t[0]` is the LPF curve value,
+/// `t[1..24]` the character tap tables plus 0x2000.
+void gate_reverb_sample(float in_left,
+                        float in_right,
+                        float& out_left,
+                        float& out_right,
+                        Tape& a,
+                        Tape& b,
+                        const std::int32_t* t,
+                        const float* c) noexcept
+{
+    a.at(0x1F8) = in_right;
+    float f5 = c[0] * a.at(0x1E0) + 1e-08F;
+    float f7 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f5;
+    a.at(0x1D4) = f7;
+    f5 = c[3] * f5 + 1e-08F;
+    a.at(0x1D4) = f5;
+    a.at(0x1F8) = c[4] * f7 + 1e-08F;
+    out_right = c[6] * f5 + 1e-08F;
+
+    // ---- early reflections --------------------------------------------------------------------
+    float f6 = c[10] * a.at(0x1FC) + c[0x0B] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f6;
+    f6 = (c[0x10] + 1e-05F) * f6 + c[0x11] * a.at(0x20) + 1e-08F;
+    b.tap(0) = f6;
+    a.at(0x1D4) = f6;
+    a.at(0x1C) = (c[0x16] + 1e-05F) * f6 + c[0x17] * a.at(0x20) + 1e-08F;
+
+    a.at(0x1E8) = b.tap(0x1395);
+    a.at(0x1EC) = b.tap(t[0]);
+    f7 = c[0x2A] * a.at(0x1EC) + c[0x24] * a.at(0x1E8) + 1e-08F;
+    b.tap(0x1000) = f7;
+    float carry = a.at(0x1E8);
+    a.at(0x1D4) = f7;
+    a.at(0x1E8) = b.tap(0x150F);
+    f7 = c[0x2E] * f7 + c[0x2F] * carry + c[0x37] * a.at(0x1E8) + 1e-08F;
+    b.tap(0x1396) = f7;
+    carry = a.at(0x1E8);
+    a.at(0x1D4) = f7;
+    a.at(0x1E8) = b.tap(0x157E);
+    f7 = c[0x3C] * carry + c[0x3B] * f7 + c[0x44] * a.at(0x1E8) + 1e-08F;
+    b.tap(0x1510) = f7;
+    a.at(0x1D4) = f7;
+    carry = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(0x15CB);
+    f6 = c[0x51] * a.at(0x1E8) + c[0x49] * carry + c[0x48] * f7 + 1e-08F;
+    b.tap(0x157F) = f6;
+    a.at(0x1D4) = f6;
+    b.tap(0x2000) = c[0x55] * f6 + c[0x56] * a.at(0x1E8) + 1e-08F;
+
+    // ---- first diffuse sum, twelve taps -------------------------------------------------------
+    a.at(0x1E8) = b.tap(t[1]);
+    const float d1 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[2]);
+    const float d2 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[3]);
+    const float d3 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[4]);
+    const float d4 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[5]);
+    const float d5 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[6]);
+    const float d6 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[7]);
+    const float d7 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[8]);
+    const float d8 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[9]);
+    const float d9 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[10]);
+    const float d10 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[11]);
+    const float d11 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[12]);
+    float sum = c[0x67] * d1 + c[0x6D] * d2 + c[0x73] * d3 + c[0x79] * d4 + c[0x7F] * d5
+                + c[0x85] * d6 + c[0x8B] * d7 + c[0x91] * d8 + c[0x97] * d9 + c[0x9D] * d10
+                + c[0xA3] * d11 + c[0xA9] * a.at(0x1E8) + 1e-08F;
+    a.at(0x1D4) = sum;
+    sum = c[0xAC] * sum + 1e-08F;
+    a.at(0x1D4) = sum;
+    a.at(0x180) = c[0xAF] * sum + c[0xAE] * a.at(0x1FC) + 1e-08F;
+
+    // ---- second diffuse sum, twelve taps ------------------------------------------------------
+    a.at(0x1E8) = b.tap(t[13]);
+    const float e1 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[14]);
+    const float e2 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[15]);
+    const float e3 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[16]);
+    const float e4 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[17]);
+    const float e5 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[18]);
+    const float e6 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[19]);
+    const float e7 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[20]);
+    const float e8 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[21]);
+    const float e9 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[22]);
+    const float e10 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[23]);
+    const float e11 = a.at(0x1E8);
+    a.at(0x1E8) = b.tap(t[24]);
+    sum = c[0xBF] * e1 + c[0xC5] * e2 + c[0xCB] * e3 + c[0xD1] * e4 + c[0xD7] * e5
+          + c[0xDD] * e6 + c[0xE3] * e7 + c[0xE9] * e8 + c[0xEF] * e9 + c[0xF5] * e10
+          + c[0xFB] * e11 + c[0x101] * a.at(0x1E8) + 1e-08F;
+    a.at(0x1D4) = sum;
+    sum = c[0x104] * sum + 1e-08F;
+    a.at(0x1D4) = sum;
+    const float old188 = a.at(0x188);
+    a.at(0x190) = c[0x107] * sum + c[0x106] * a.at(0x1F8) + 1e-08F;
+
+    // ---- output filters -----------------------------------------------------------------------
+    const float old198 = a.at(0x198);
+    f7 = (c[0x10C] + 1e-05F) * a.at(0x184) + a.at(0x180) * 1e-05F + a.at(0x180) * c[0x10E]
+         + old188 * 1e-05F + old188 * c[0x110] + 1e-08F;
+    a.at(0x184) = f7;
+    f6 = (c[0x112] + 1e-05F) * old188 + f7 * 1e-05F + f7 * c[0x114] + a.at(0x18C) * 1e-05F
+         + a.at(0x18C) * c[0x116] + 1e-08F;
+    a.at(0x188) = f6;
+    a.at(0x1E4) = c[0x119] * f6 + 1e-08F;
+    f7 = (c[0x11E] + 1e-05F) * a.at(0x194) + a.at(0x190) * 1e-05F + a.at(0x190) * c[0x120]
+         + old198 * 1e-05F + old198 * c[0x122] + 1e-08F;
+    a.at(0x194) = f7;
+    f6 = (c[0x124] + 1e-05F) * old198 + f7 * 1e-05F + f7 * c[0x126] + a.at(0x19C) * 1e-05F
+         + a.at(0x19C) * c[0x128] + 1e-08F;
+    a.at(0x198) = f6;
+    a.at(0x1DC) = c[0x12B] * f6 + 1e-08F;
+
+    // ---- output mix ---------------------------------------------------------------------------
+    a.at(0x1F8) = in_left;
+    f7 = c[0x170] * a.at(0x1E4) + 1e-08F;
+    f5 = c[0x171] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x1D4) = f5;
+    f7 = c[0x173] * f7 + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x1F8) = c[0x174] * f5 + 1e-08F;
+    out_left = c[0x176] * f7 + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -2223,6 +2381,7 @@ enum class Processor {
     guitar_multi_2, ///< dispatch 58 — compressor, overdrive, amp simulator, chorus
     guitar_multi_3, ///< dispatch 55 — compressor, balance, overdrive, phaser, chorus/delay
     auto_wah, ///< dispatch 8 — envelope-followed wah with an LFO sweep
+    gate_reverb, ///< dispatch 26 — gated early reflections into two twelve-tap diffuse sums
     efx_reverb, ///< dispatch 0x19, with the inverted output routing
     passthrough, ///< not transcribed yet: signal passes unchanged
 };
@@ -2256,6 +2415,8 @@ enum class Processor {
         return Processor::guitar_multi_3;
     case 8:
         return Processor::auto_wah;
+    case 26:
+        return Processor::gate_reverb;
     default:
         return Processor::passthrough;
     }
@@ -2353,6 +2514,13 @@ struct InsertionEffect::Impl {
     std::uint8_t aw_type_latch = 0;
     std::uint8_t aw_mode_latch = 0;
 
+    // Gate Reverb.
+    std::array<std::uint16_t, 24> gr_bank_regs{};
+    std::array<std::array<std::uint8_t, 24>, 4> gr_type_bytes{};
+    std::array<std::array<std::uint16_t, 128>, 24> gr_tap_tables{};
+    std::array<std::int32_t, gr_tap_count> gate_taps{};
+    std::uint8_t gr_type_latch = 0;
+
     std::array<std::uint8_t, 2> od2_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_switch_latch{};
@@ -2438,6 +2606,7 @@ struct InsertionEffect::Impl {
     void apply_guitar_multi_3();
     void gm3_drive_pair();
     void apply_auto_wah();
+    void apply_gate_reverb();
     void bank_load(const std::array<std::uint16_t, bank_register_count>& registers_,
                    std::uint8_t frequency,
                    std::uint8_t q,
@@ -2656,6 +2825,25 @@ void InsertionEffect::Impl::load_tables(const RomImage& rom)
     read_u8s(aw_mode_switch_offset, aw_mode_switch);
     read_u16s(aw_mode_curve_offset, aw_mode_curve);
     read_u8s(aw_mode_byte_offset, aw_mode_byte);
+    {
+        // The bank is (reg, 0) u16 pairs; the handler reads the reg of each pair (stride 4).
+        const std::vector<std::uint8_t> raw = rom.read(gr_bank_regs_offset, 24 * 4);
+        for (std::size_t i = 0; i < 24; ++i) {
+            gr_bank_regs[i] = static_cast<std::uint16_t>(raw[i * 4] | (raw[i * 4 + 1] << 8));
+        }
+        const std::vector<std::uint8_t> type_ptrs = rom.read(gr_type_bytes_pointers, 4 * 8);
+        const std::vector<std::uint8_t> tap_ptrs = rom.read(gr_tap_table_pointers, 24 * 8);
+        for (std::size_t i = 0; i < 4; ++i) {
+            std::int64_t pointer = 0;
+            std::memcpy(&pointer, type_ptrs.data() + i * 8, 8);
+            read_u8s(file_offset(pointer), gr_type_bytes[i]);
+        }
+        for (std::size_t i = 0; i < 24; ++i) {
+            std::int64_t pointer = 0;
+            std::memcpy(&pointer, tap_ptrs.data() + i * 8, 8);
+            read_u16s(file_offset(pointer), gr_tap_tables[i]);
+        }
+    }
     read_u16s(reverb_time_curve_offset, rev_time_curve);
     read_u16s(reverb_feedback_a_offset, rev_feedback_a);
     read_u16s(reverb_feedback_b_offset, rev_feedback_b);
@@ -2753,6 +2941,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::auto_wah:
         apply_auto_wah();
+        break;
+    case Processor::gate_reverb:
+        apply_gate_reverb();
         break;
     case Processor::efx_reverb:
         apply_efx_reverb();
@@ -3636,6 +3827,91 @@ void InsertionEffect::Impl::apply_auto_wah()
     shadow[4] = params[4];
 }
 
+/// `fx_param_apply_48b40` @ 0x180048B40 — Gate Reverb's parameters.
+///
+/// The gain triples program two register sets each (the diffuse sums run per channel). The type
+/// (parameter 0, latched 0–3) programs a 24-register bank from a per-type byte table; parameter 1
+/// sets the first tap from the LPF curve and parameter 2 the 24 character taps (+0x2000). The
+/// tail's p16 pair and level carry the block's control offsets, zero here.
+void InsertionEffect::Impl::apply_gate_reverb()
+{
+    apply_common_tail();
+
+    if (changed(0x10)) {
+        const std::size_t v = params[0x10];
+        registers.write16(0x18D, low_gain_f[v]);
+        registers.write16(0x18B, low_gain_d[v]);
+        registers.write16(0x18F, low_gain_h[v]);
+        registers.write16(0x19F, low_gain_f[v]);
+        registers.write16(0x19D, low_gain_d[v]);
+        registers.write16(0x1A1, low_gain_h[v]);
+        shadow[0x10] = params[0x10];
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x199, 0);
+        registers.write_slew(0x1AB, 0);
+        const std::size_t v = params[0x11];
+        registers.write16(0x193, high_gain_f[v]);
+        registers.write16(0x191, high_gain_d[v]);
+        registers.write16(0x195, high_gain_h[v]);
+        registers.write16(0x1A5, high_gain_f[v]);
+        registers.write16(0x1A3, high_gain_d[v]);
+        registers.write16(0x1A7, high_gain_h[v]);
+        shadow[0x11] = params[0x11];
+        registers.write_slew(0x199, 0x20);
+        registers.write_slew(0x1AB, 0x20);
+    }
+
+    // ---- type: the 24-register bank -----------------------------------------------------------
+    if (params[0] < 4) {
+        gr_type_latch = params[0];
+    } else {
+        params[0] = gr_type_latch;
+    }
+    if (changed(0)) {
+        registers.write_slew(0x12F, 0);
+        registers.write_slew(0x187, 0);
+        for (std::size_t i = 0; i < gr_bank_regs.size(); ++i) {
+            // The bank stores 0x80-based register numbers; write_index_byte takes a 0-based index
+            // (the module's `fx_reg_write(*puVar15 - 0x80, …)`).
+            registers.write_index_byte(gr_bank_regs[i] - 0x80, gr_type_bytes[params[0]][i]);
+        }
+        shadow[0] = gr_type_latch;
+    }
+
+    // ---- taps ---------------------------------------------------------------------------------
+    if (changed(1)) {
+        registers.write_slew(0xAA, 0);
+        shadow[1] = params[1];
+        gate_taps[0] = rev_lpf_curve[params[1]];
+        registers.write_slew(0xAA, 0x7F);
+    }
+    if (changed(2)) {
+        registers.write_slew(0x12C, 0);
+        registers.write_slew(0x184, 0);
+        shadow[2] = params[2];
+        for (std::size_t i = 0; i < 24; ++i) {
+            gate_taps[1 + i] = gr_tap_tables[i][params[2]] + 0x2000;
+        }
+        registers.write_slew(0x12C, 0x20);
+        registers.write_slew(0x184, 0x20);
+    }
+
+    // Always refreshed: the p16 pair and the level carry the block's control offsets.
+    const auto p16 = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[0x0F]), 0, 0x7F));
+    registers.write_slew(0x12F, rev_p16_a[p16]);
+    registers.write_slew(0x187, rev_p16_a[p16]);
+    registers.write_slew(0x12E, rev_p16_b[p16]);
+    registers.write_slew(0x186, rev_p16_b[p16]);
+    shadow[0x0F] = params[0x0F];
+    const auto level = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[0x13]), 0, 0x7F));
+    registers.write_slew(0x80, level_curve[level]);
+    registers.write_slew(0x1F0, level_curve[level]);
+    shadow[0x13] = params[0x13];
+}
+
 void InsertionEffect::Impl::apply_overdrive()
 {
     apply_common_tail();
@@ -4429,6 +4705,15 @@ void InsertionEffect::process(std::span<const float> in_left,
                             right,
                             impl.tape_a,
                             coef);
+        } else if (impl.processor == Processor::gate_reverb) {
+            gate_reverb_sample(in_left[n] + in_left[n],
+                               in_right[n] + in_right[n],
+                               left,
+                               right,
+                               impl.tape_a,
+                               impl.tape_b,
+                               impl.gate_taps.data(),
+                               coef);
         } else if (impl.processor == Processor::rotary) {
             rotary_sample(in_left[n] + in_left[n],
                           in_right[n] + in_right[n],
@@ -4486,6 +4771,11 @@ std::span<const std::int32_t> InsertionEffect::tap_program() const
 std::span<const std::uint32_t> InsertionEffect::register_mirror() const
 {
     return {impl_->registers.mirror_data(), static_cast<std::size_t>(register_count)};
+}
+
+std::span<const std::int32_t> InsertionEffect::gate_tap_program() const
+{
+    return {impl_->gate_taps.data(), impl_->gate_taps.size()};
 }
 
 std::span<const float> InsertionEffect::state_window() const

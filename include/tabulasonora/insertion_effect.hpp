@@ -116,6 +116,10 @@ public:
     [[nodiscard]] std::span<const float> coefficients() const;
     [[nodiscard]] std::span<const std::int32_t> tap_program() const;
 
+    /// The Gate Reverb tap program (`DAT_181a0f07c…0f0dc`, 25 indices). Its parameters 1 and 2
+    /// program these taps rather than registers, so a mirror diff alone cannot see them land.
+    [[nodiscard]] std::span<const std::int32_t> gate_tap_program() const;
+
     /// The register mirror words (`g_fx_reg_shadow`, regs 0x80–0x1FF). A parameter that programs a
     /// control byte with no float coefficient still lands here, so a mirror diff catches a
     /// parameter wired to no register that a coefficient diff cannot see.

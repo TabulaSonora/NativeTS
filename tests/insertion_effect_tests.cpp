@@ -585,6 +585,52 @@ TEST_CASE("Auto Wah follows the envelope and every parameter lands", "[efx][scco
     }
 }
 
+TEST_CASE("Gate Reverb gates its early reflections and every parameter lands", "[efx][sccore]")
+{
+    const RomImage rom = open_rom();
+    InsertionEffect efx{rom};
+    efx.select_type(0x01, 0x56);
+    CHECK(efx.current().name == "Gate Reverb");
+    CHECK(efx.implemented());
+
+    // A gated early-reflection cluster feeding two twelve-tap diffuse sums and the shared output
+    // filters. The type (parameter 0, latched 0-3) programs a 24-register bank whose entries are
+    // 0x80-based register numbers, so they pass to write_index_byte less 0x80; parameter 1 sets the
+    // first tap from the LPF curve, parameter 2 the 24 character taps (+0x2000).
+    //
+    // Verified: coefficient file, tap program and mirror all match scdec efxdump 01 56 word for
+    // word (0 of 384, 0 of 34, 0 of 384). The impulse response matches scdec efxir to a single ULP
+    // (2^-27) over 32,768 frames; the state window agrees to a single ULP in the output-filter
+    // slots, the residual being the twelve-term diffuse sum's float-association order.
+    std::vector<float> impulse(4096, 0.0F);
+    impulse[0] = 1.0F;
+    std::vector<float> left(impulse.size());
+    std::vector<float> right(impulse.size());
+    efx.process(impulse, impulse, left, right);
+
+    // A reverb: the diffuse tail is still sounding long after the impulse.
+    CHECK(rms(std::span<const float>{left}.subspan(512)) > 0.0);
+
+    // Every address moves the programmed state. Parameters 1 and 2 (addresses 0x04/0x05) program
+    // the gate taps rather than registers, so this diffs the mirror and the gate tap program
+    // together. The type (index 0, address 0x03) latches to 0-3 so it needs 0x03 not 0x40.
+    const auto registers_for = [&rom](int address, int value) {
+        InsertionEffect one{rom};
+        one.select_type(0x01, 0x56);
+        one.set_parameter(address, value);
+        const auto mirror = one.register_mirror();
+        const auto taps = one.gate_tap_program();
+        std::vector<std::uint32_t> state(mirror.begin(), mirror.end());
+        state.insert(state.end(), taps.begin(), taps.end());
+        return state;
+    };
+    for (int address : {0x03, 0x04, 0x05, 0x12, 0x13, 0x14, 0x16}) {
+        const int high = (address == 0x03) ? 0x03 : 0x40;
+        INFO("parameter address " << std::hex << address);
+        CHECK(registers_for(address, 0x00) != registers_for(address, high));
+    }
+}
+
 TEST_CASE("every transcribed type's level reaches its registers", "[efx][sccore]")
 {
     // **The check the per-type diffs could not make.** A register comparison taken at a type's
