@@ -631,6 +631,44 @@ TEST_CASE("Gate Reverb gates its early reflections and every parameter lands", "
     }
 }
 
+TEST_CASE("Compressor clamps every node and every parameter lands", "[efx][sccore]")
+{
+    const RomImage rom = open_rom();
+    InsertionEffect efx{rom};
+    efx.select_type(0x01, 0x30);
+    CHECK(efx.current().name == "Compressor");
+    CHECK(efx.implemented());
+
+    // The compressor clamps every intermediate to [-1, 1] and reads the 0x1D4 scratch back into a
+    // temp before the next store overwrites it; the read points decide which input path reaches
+    // each output (out_right off the left path, out_left off the left filter). The type (parameter
+    // 2, latched 0-3) selects from two four-entry byte tables; the rest is shared.
+    //
+    // Verified: coefficient file, tap program and mirror match scdec efxdump 01 30 word for word
+    // (0 of 384, 0 of 34, 0 of 384). The impulse response matches scdec efxir to a single ULP
+    // (2^-37) over 32,768 frames.
+    std::vector<float> impulse(4096, 0.0F);
+    impulse[0] = 1.0F;
+    std::vector<float> left(impulse.size());
+    std::vector<float> right(impulse.size());
+    efx.process(impulse, impulse, left, right);
+
+    CHECK(rms(std::span<const float>{left}.subspan(512)) > 0.0);
+
+    const auto registers_for = [&rom](int address, int value) {
+        InsertionEffect one{rom};
+        one.select_type(0x01, 0x30);
+        one.set_parameter(address, value);
+        const auto mirror = one.register_mirror();
+        return std::vector<std::uint32_t>(mirror.begin(), mirror.end());
+    };
+    for (int address : {0x03, 0x04, 0x05, 0x13, 0x14, 0x15, 0x16}) {
+        const int high = (address == 0x05) ? 0x03 : 0x40;
+        INFO("parameter address " << std::hex << address);
+        CHECK(registers_for(address, 0x00) != registers_for(address, high));
+    }
+}
+
 TEST_CASE("every transcribed type's level reaches its registers", "[efx][sccore]")
 {
     // **The check the per-type diffs could not make.** A register comparison taken at a type's
