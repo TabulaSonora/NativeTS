@@ -191,6 +191,11 @@ constexpr int gr_tap_count = 25;
 constexpr std::int64_t comp_curve_a_offset = file_offset(0x18198C71C);      // u8[4] -> 0xD3
 constexpr std::int64_t comp_curve_b_offset = file_offset(0x18198C718);      // u8[4] -> 0xD6
 
+/// Phaser (`fx_param_apply_53d90`). Two tail curves (rate u16, depth byte); the rest (chorus
+/// depth, the delay-level curve, gain triples, level, rotary speed) are shared.
+constexpr std::int64_t ph_rate_curve_offset = file_offset(0x18198E6B0);     // u16 -> 0xB5
+constexpr std::int64_t ph_depth_curve_offset = file_offset(0x18198E630);    // u8 -> 0xB4
+
 /// The registers the OD type bank programs in GTR Multi 3, in the handler's write order. The
 /// tables are the OD / OD2 pair's (`od2_bank`); only the destinations differ.
 constexpr std::array<int, 19> gm3_od_bank_registers{{
@@ -2497,6 +2502,159 @@ void compressor_sample(float in_left,
     out_left = f5;
 }
 
+/// `fx_algo_phaser` @ 0x180034F30 — dispatch 5, Phaser.
+///
+/// Two four-stage allpass chains (left 0x48…0x60, right 0x88…0xA0) whose coefficients are
+/// modulated by a shared LFO pair (`ph_a`/`ph_b`, the module's `DAT_181a6fa68`/`6c`). Each stage
+/// is a long sum that reuses the previous stage's scaled temps; the order below mirrors the
+/// module's exactly. Input and output filters flank the chains, then the standard output mix.
+void phaser_sample(float in_left,
+                   float in_right,
+                   float& out_left,
+                   float& out_right,
+                   Tape& a,
+                   const float* c) noexcept
+{
+    a.at(0x1F8) = in_right;
+    float f4 = c[0] * a.at(0x1E0) + 1e-08F;
+    float f6 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f4;
+    a.at(0x1D4) = f6;
+    f4 = c[3] * f4 + 1e-08F;
+    a.at(0x1D4) = f4;
+    a.at(0x1F8) = c[4] * f6 + 1e-08F;
+    out_right = c[6] * f4 + 1e-08F;
+
+    // ---- input filters ------------------------------------------------------------------------
+    f4 = c[10] * a.at(0x1FC) + 1e-08F;
+    a.at(0x1D4) = f4;
+    f4 = c[0x0D] * f4 + c[0x0C] * a.at(0xCC) + 1e-08F;
+    a.at(0x1D4) = f4;
+    float f8 = c[0x0F] * a.at(0x20) + f4 * 1e-05F + f4 * c[0x11] + 1e-08F;
+    a.at(0xC0) = f8;
+    a.at(0x1C) = f8 * 1e-05F + c[0x13] * a.at(0x20) + f8 * c[0x15] + 1e-08F;
+
+    f4 = c[0x19] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f4;
+    f4 = c[0x1C] * f4 + c[0x1B] * a.at(0xD4) + 1e-08F;
+    a.at(0x1D4) = f4;
+    f8 = c[0x1E] * a.at(0x28) + f4 * 1e-05F + f4 * c[0x20] + 1e-08F;
+    a.at(0xC4) = f8;
+    a.at(0x24) = c[0x22] * a.at(0x28) + f8 * 1e-05F + f8 * c[0x24] + 1e-08F;
+
+    // ---- LFO ----------------------------------------------------------------------------------
+    a.at(0x14) = phase_wrap(c[0x28] * a.at(0x18) + 4.8828e-09F + c[0x2A] * 0.00048828F);
+    float t = c[0x2D] * a.at(0x14);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    float f5 = (c[0x31] + 1e-05F) * (t + 1e-08F) + 1e-08F;
+    a.at(0x1D4) = f5;
+    f5 = c[0x34] * f5 + 5e-06F + c[0x36] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f5;
+    f8 = (c[0x3A] + 1e-05F) * f5 + 1e-08F;
+    float ph_a = f8;
+    a.at(0x1D4) = f8;
+    f5 = f8 * ph_a;
+    ph_a = c[0x40] * f8 + 1e-08F;
+    const float ph_b = f5 + f8 * 1e-05F + 1e-08F;
+
+    // ---- left allpass chain -------------------------------------------------------------------
+    f5 = a.at(0x50);
+    f8 = ph_a * a.at(0x44);
+    a.at(0x40) = c[0x44] * a.at(0xC0) + 1e-08F;
+    float f15 = -ph_a;
+    float f9 = a.at(0x4C) * 4.0F;
+    float f11 = a.at(0x4C) * 1e-05F;
+    float f6b = a.at(0x54) * 4.0F;
+    float f10 = a.at(0x54) * 1e-05F;
+    float f13 = f8 * -4.0F + a.at(0x44) * 1e-05F + a.at(0x40) * 1e-05F + a.at(0x40) * ph_b
+                + c[0x49] * a.at(0x48) + f11 + f9 * ph_a + f5 * 1e-05F + -ph_b * f5 + 1e-08F;
+    a.at(0x48) = f13;
+    float f14 = -ph_a;
+    f8 = a.at(0x58);
+    f4 = a.at(0x60);
+    float f12 = a.at(0x5C) * 1e-05F;
+    float f7 = a.at(0x5C) * 4.0F;
+    f9 = f15 * f9 + f11 + f13 * 1e-05F + f13 * ph_b + f5 * c[0x52] + f10 + f6b * ph_a
+         + f8 * 1e-05F + -ph_b * f8 + 1e-08F;
+    a.at(0x50) = f9;
+    f5 = -ph_a;
+    f8 = f14 * f6b + f10 + f9 * 1e-05F + f9 * ph_b + f8 * c[0x5B] + f12 + f7 * ph_a
+         + f4 * 1e-05F + -ph_b * f4 + 1e-08F;
+    a.at(0x58) = f8;
+    f5 = f12 + f5 * f7 + f8 * 1e-05F + f8 * ph_b + f4 * c[100] + a.at(0x64) * 1e-05F
+         + a.at(0x64) * 4.0F * ph_a + a.at(0x68) * 1e-05F + -ph_b * a.at(0x68) + 1e-08F;
+    a.at(0x60) = f5;
+    a.at(0xC8) = f5;
+
+    // ---- right allpass chain ------------------------------------------------------------------
+    f6b = -ph_a;
+    f5 = a.at(0x90);
+    f8 = a.at(0x98);
+    a.at(0x80) = c[0x6D] * a.at(0xC4) + 1e-08F;
+    f15 = a.at(0x8C) * 1e-05F;
+    f10 = -ph_a;
+    f9 = a.at(0x8C) * 4.0F;
+    f14 = a.at(0x94) * 1e-05F;
+    f4 = a.at(0xA0);
+    f7 = a.at(0x94) * 4.0F;
+    f13 = a.at(0x84) * 1e-05F + a.at(0x84) * 4.0F * f6b + a.at(0x80) * 1e-05F + a.at(0x80) * ph_b
+          + c[0x72] * a.at(0x88) + f15 + f9 * ph_a + f5 * 1e-05F + -ph_b * f5 + 1e-08F;
+    a.at(0x88) = f13;
+    f11 = -ph_a;
+    f6b = a.at(0x9C) * 4.0F;
+    f12 = a.at(0x9C) * 1e-05F;
+    f9 = f15 + f10 * f9 + f13 * 1e-05F + f13 * ph_b + f5 * c[0x7B] + f14 + f7 * ph_a
+         + f8 * 1e-05F + -ph_b * f8 + 1e-08F;
+    a.at(0x90) = f9;
+    f5 = -ph_a;
+    f8 = f14 + f11 * f7 + f9 * 1e-05F + f9 * ph_b + f8 * c[0x84] + f12 + f6b * ph_a
+         + f4 * 1e-05F + -ph_b * f4 + 1e-08F;
+    a.at(0x98) = f8;
+    f5 = f12 + f5 * f6b + f8 * 1e-05F + f8 * ph_b + f4 * c[0x8D] + a.at(0xA4) * 1e-05F
+         + a.at(0xA4) * 4.0F * ph_a + a.at(0xA8) * 1e-05F + -ph_b * a.at(0xA8) + 1e-08F;
+    a.at(0xA0) = f5;
+    a.at(0xD0) = f5;
+
+    // ---- output filters -----------------------------------------------------------------------
+    f4 = c[0x96] * a.at(0xC8) + 1e-08F;
+    a.at(0x1D4) = f4;
+    f8 = a.at(0x188);
+    a.at(0x180) = c[0x99] * f4 + c[0x98] * a.at(0x1FC) + 1e-08F;
+    f4 = (c[0x9D] + 1e-05F) * a.at(0x180) + a.at(0x184) * 1e-05F + a.at(0x184) * c[0x9F]
+         + f8 * 1e-05F + f8 * c[0xA1] + 1e-08F;
+    a.at(0x184) = f4;
+    f5 = (c[0xA3] + 1e-05F) * f8 + f4 * 1e-05F + f4 * c[0xA5] + a.at(0x18C) * 1e-05F
+         + a.at(0x18C) * c[0xA7] + 1e-08F;
+    a.at(0x1E4) = f5;
+    a.at(0x188) = f5;
+
+    f4 = c[0xAC] * a.at(0xD0) + 1e-08F;
+    a.at(0x1D4) = f4;
+    f8 = a.at(0x198);
+    a.at(0x190) = c[0xAF] * f4 + c[0xAE] * a.at(0x1F8) + 1e-08F;
+    f4 = (c[0xB3] + 1e-05F) * a.at(0x190) + a.at(0x194) * 1e-05F + a.at(0x194) * c[0xB5]
+         + f8 * 1e-05F + f8 * c[0xB7] + 1e-08F;
+    a.at(0x194) = f4;
+    f5 = (c[0xB9] + 1e-05F) * f8 + f4 * 1e-05F + f4 * c[0xBB] + a.at(0x19C) * 1e-05F
+         + a.at(0x19C) * c[0xBD] + 1e-08F;
+    a.at(0x198) = f5;
+    a.at(0x1DC) = f5;
+
+    // ---- output mix ---------------------------------------------------------------------------
+    a.at(0x1F8) = in_left;
+    f6 = c[0x170] * a.at(0x1E4) + 1e-08F;
+    f4 = c[0x171] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1D4) = f4;
+    f6 = c[0x173] * f6 + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1F8) = c[0x174] * f4 + 1e-08F;
+    out_left = c[0x176] * f6 + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -2512,6 +2670,7 @@ enum class Processor {
     auto_wah, ///< dispatch 8 — envelope-followed wah with an LFO sweep
     gate_reverb, ///< dispatch 26 — gated early reflections into two twelve-tap diffuse sums
     compressor, ///< dispatch 10 — every node clamped to [-1, 1]
+    phaser, ///< dispatch 5 — two LFO-modulated four-stage allpass chains
     efx_reverb, ///< dispatch 0x19, with the inverted output routing
     passthrough, ///< not transcribed yet: signal passes unchanged
 };
@@ -2549,6 +2708,8 @@ enum class Processor {
         return Processor::gate_reverb;
     case 10:
         return Processor::compressor;
+    case 5:
+        return Processor::phaser;
     default:
         return Processor::passthrough;
     }
@@ -2658,6 +2819,10 @@ struct InsertionEffect::Impl {
     std::array<std::uint8_t, 4> comp_curve_b{};
     std::uint8_t comp_type_latch = 0;
 
+    // Phaser.
+    std::array<std::uint16_t, 128> ph_rate_curve{};
+    std::array<std::uint8_t, 128> ph_depth_curve{};
+
     std::array<std::uint8_t, 2> od2_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_switch_latch{};
@@ -2745,6 +2910,7 @@ struct InsertionEffect::Impl {
     void apply_auto_wah();
     void apply_gate_reverb();
     void apply_compressor();
+    void apply_phaser();
     void bank_load(const std::array<std::uint16_t, bank_register_count>& registers_,
                    std::uint8_t frequency,
                    std::uint8_t q,
@@ -2984,6 +3150,8 @@ void InsertionEffect::Impl::load_tables(const RomImage& rom)
     }
     read_u8s(comp_curve_a_offset, comp_curve_a);
     read_u8s(comp_curve_b_offset, comp_curve_b);
+    read_u16s(ph_rate_curve_offset, ph_rate_curve);
+    read_u8s(ph_depth_curve_offset, ph_depth_curve);
     read_u16s(reverb_time_curve_offset, rev_time_curve);
     read_u16s(reverb_feedback_a_offset, rev_feedback_a);
     read_u16s(reverb_feedback_b_offset, rev_feedback_b);
@@ -3087,6 +3255,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::compressor:
         apply_compressor();
+        break;
+    case Processor::phaser:
+        apply_phaser();
         break;
     case Processor::efx_reverb:
         apply_efx_reverb();
@@ -4115,6 +4286,71 @@ void InsertionEffect::Impl::apply_compressor()
     shadow[0x13] = params[0x13];
 }
 
+/// `fx_param_apply_53d90` @ 0x180053D90 — Phaser's parameters.
+///
+/// The gain triples program two register sets each (the chains run per channel); depth, the
+/// delay-level curve, level and rotary speed are shared. The tail's rate and depth carry the
+/// block's control offsets, zero here.
+void InsertionEffect::Impl::apply_phaser()
+{
+    apply_common_tail();
+
+    if (changed(2)) {
+        registers.write16(0xB0, chorus_depth[params[2]]);
+        shadow[2] = params[2];
+    }
+    if (changed(3)) {
+        registers.write_slew(0x8C, gm3_delay_level[params[3]]);
+        registers.write_slew(0x9B, gm3_delay_level[params[3]]);
+        shadow[3] = params[3];
+    }
+    if (changed(4)) {
+        registers.write_slew(0x119, level_curve[params[4]]);
+        registers.write_slew(0x12F, level_curve[params[4]]);
+        shadow[4] = params[4];
+    }
+    if (changed(0x10)) {
+        const std::size_t v = params[0x10];
+        registers.write16(0x11C, low_gain_f[v]);
+        registers.write16(0x11E, low_gain_d[v]);
+        registers.write16(0x120, low_gain_h[v]);
+        registers.write16(0x132, low_gain_f[v]);
+        registers.write16(0x134, low_gain_d[v]);
+        registers.write16(0x136, low_gain_h[v]);
+        shadow[0x10] = params[0x10];
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x80, 0);
+        registers.write_slew(0x1F0, 0);
+        const std::size_t v = params[0x11];
+        registers.write16(0x124, high_gain_f[v]);
+        registers.write16(0x122, high_gain_d[v]);
+        registers.write16(0x126, high_gain_h[v]);
+        registers.write16(0x13A, high_gain_f[v]);
+        registers.write16(0x138, high_gain_d[v]);
+        registers.write16(0x13C, high_gain_h[v]);
+        shadow[0x11] = params[0x11];
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+    }
+    if (changed(0x13)) {
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+        shadow[0x13] = params[0x13];
+    }
+
+    // Always refreshed: the rate and the depth carry the block's control offsets.
+    const auto rate = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[0]), 0, 0x7F));
+    registers.write16(0xB5, ph_rate_curve[rate]);
+    registers.write_slew(0xB4, ph_depth_curve[rate]);
+    shadow[0] = params[0];
+    const auto speed = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[1]), 0, 0x7F));
+    registers.write16(0xA9, rotary_speed[speed]);
+    shadow[1] = params[1];
+}
+
 void InsertionEffect::Impl::apply_overdrive()
 {
     apply_common_tail();
@@ -4925,6 +5161,13 @@ void InsertionEffect::process(std::span<const float> in_left,
                               impl.tape_a,
                               impl.tape_b,
                               coef);
+        } else if (impl.processor == Processor::phaser) {
+            phaser_sample(in_left[n] + in_left[n],
+                          in_right[n] + in_right[n],
+                          left,
+                          right,
+                          impl.tape_a,
+                          coef);
         } else if (impl.processor == Processor::rotary) {
             rotary_sample(in_left[n] + in_left[n],
                           in_right[n] + in_right[n],

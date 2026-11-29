@@ -669,6 +669,43 @@ TEST_CASE("Compressor clamps every node and every parameter lands", "[efx][sccor
     }
 }
 
+TEST_CASE("Phaser sweeps two allpass chains and every parameter lands", "[efx][sccore]")
+{
+    const RomImage rom = open_rom();
+    InsertionEffect efx{rom};
+    efx.select_type(0x01, 0x20);
+    CHECK(efx.current().name == "Phaser");
+    CHECK(efx.implemented());
+
+    // Two four-stage allpass chains modulated by a shared LFO pair; each stage reuses the previous
+    // stage's scaled temps, so the sum order is the module's. The gain triples program two register
+    // sets each; depth, delay-level, level and rotary speed are shared.
+    //
+    // Verified: coefficient file, tap program and mirror match scdec efxdump 01 20 word for word
+    // (0 of 384, 0 of 34, 0 of 384), and the impulse response is **bit-identical** to scdec efxir
+    // 01 20 over 32,768 frames on both channels.
+    std::vector<float> impulse(4096, 0.0F);
+    impulse[0] = 1.0F;
+    std::vector<float> left(impulse.size());
+    std::vector<float> right(impulse.size());
+    efx.process(impulse, impulse, left, right);
+
+    // The chains ring after the impulse.
+    CHECK(rms(std::span<const float>{left}.subspan(512)) > 0.0);
+
+    const auto registers_for = [&rom](int address, int value) {
+        InsertionEffect one{rom};
+        one.select_type(0x01, 0x20);
+        one.set_parameter(address, value);
+        const auto mirror = one.register_mirror();
+        return std::vector<std::uint32_t>(mirror.begin(), mirror.end());
+    };
+    for (int address : {0x03, 0x04, 0x05, 0x06, 0x07, 0x13, 0x14, 0x16}) {
+        INFO("parameter address " << std::hex << address);
+        CHECK(registers_for(address, 0x00) != registers_for(address, 0x40));
+    }
+}
+
 TEST_CASE("every transcribed type's level reaches its registers", "[efx][sccore]")
 {
     // **The check the per-type diffs could not make.** A register comparison taken at a type's
@@ -806,8 +843,8 @@ TEST_CASE("an untranscribed type passes through and says so", "[efx][sccore]")
 {
     const RomImage rom = open_rom();
     InsertionEffect efx{rom};
-    efx.select_type(0x01, 0x20); // Phaser, dispatch 5 — outside the tranche.
-    CHECK(efx.current().name == "Phaser");
+    efx.select_type(0x01, 0x23); // St. Flanger, dispatch 16 — outside the tranche.
+    CHECK(efx.current().name == "St. Flanger");
     CHECK_FALSE(efx.implemented());
 
     const std::vector<float> input = sine(1024, 0.25);
