@@ -171,6 +171,13 @@ constexpr std::int64_t gm3_chorus_bank_offset = file_offset(0x181896A58);
 constexpr std::int64_t gm3_delay_tap_offset = file_offset(0x18198C610);     // u16 + 0x4000 -> read index
 constexpr std::int64_t gm3_delay_level_offset = file_offset(0x18198C590);   // u8 -> 0x1D8
 
+/// Auto Wah (`fx_param_apply_41c90`). It shares the compressor switch/ratio/curve tables with the
+/// multis (the `gm3_comp_*` set), the gain triples, level, pan and rotary-speed curves; these three
+/// are its own, all two-entry tables indexed by the latched mode parameter 6.
+constexpr std::int64_t aw_mode_switch_offset = file_offset(0x1818F2804);    // u8[2] -> 0x63
+constexpr std::int64_t aw_mode_curve_offset = file_offset(0x181986384);     // u16[2] -> 0xE1
+constexpr std::int64_t aw_mode_byte_offset = file_offset(0x181986824);      // u8[2] -> 0x60
+
 /// The registers the OD type bank programs in GTR Multi 3, in the handler's write order. The
 /// tables are the OD / OD2 pair's (`od2_bank`); only the destinations differ.
 constexpr std::array<int, 19> gm3_od_bank_registers{{
@@ -364,6 +371,9 @@ public:
             write_index(index, 0);
         }
     }
+
+    /// The mirror words base, for the oracle accessor: regs 0x80–0x1FF are the first `count`.
+    [[nodiscard]] const std::uint32_t* mirror_data() const noexcept { return mirror_.data(); }
 
 private:
     [[nodiscard]] std::uint32_t& mirror(int reg) noexcept
@@ -2051,6 +2061,155 @@ void guitar_multi_3_sample(float in_left,
     out_left = left + 1e-08F;
 }
 
+/// `fx_algo_auto_wah` @ 0x18000CBE0 — dispatch 8, Auto Wah.
+///
+/// An envelope-followed wah: the input level drives a filter cutoff, an LFO can sweep it too,
+/// and the result passes a balance stage (the same stereo clamp the multis use) into the output
+/// conditioner. One effect, no delay line — buffer B is unused. The LFO phase is folded into
+/// [-1, 1) with the nudge already in its constant (1.48828e-08 = 1e-08 + 4.8828e-09), so it uses
+/// `phase_fold`, not `phase_wrap`.
+void auto_wah_sample(float in_left,
+                     float in_right,
+                     float& out_left,
+                     float& out_right,
+                     Tape& a,
+                     const float* c) noexcept
+{
+    a.at(0x1F8) = in_right;
+    float f6 = c[0] * a.at(0x1E0) + 1e-08F;
+    float f8 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1D4) = f8;
+    f6 = f6 * c[3] + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1F8) = c[4] * f8 + 1e-08F;
+    out_right = c[6] * f6 + 1e-08F;
+
+    // ---- envelope follower --------------------------------------------------------------------
+    float f7 = a.at(0x1FC) * c[0x0A] + c[0x0B] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f7;
+    f7 = c[0x0E] * f7 + 1e-08F;
+    a.at(0x70) = f7;
+    a.at(0x40) = f7;
+
+    // ---- LFO ----------------------------------------------------------------------------------
+    f7 = phase_fold(c[0x13] * a.at(0x6C) + 1.48828e-08F + c[0x15] * 0.00048828F);
+    a.at(0x68) = f7;
+    float t = c[0x18] * a.at(0x68);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    a.at(0x6C) = (c[0x1C] + 1e-05F) * (t + 1e-08F) + 1e-08F;
+
+    // ---- wah filter ---------------------------------------------------------------------------
+    a.at(0x50) = a.at(0x74) * c[0x21] + c[0x20] * a.at(0x70) + a.at(0x54) * c[0x22] + 1e-08F;
+    f7 = c[0x24] * a.at(0x58) + a.at(0x54) * c[0x23] + c[0x25] * a.at(0x50) + 1e-08F;
+    a.at(0x54) = f7;
+    f7 = c[0x28] * f7 + 1e-08F;
+    a.at(0x1D4) = f7;
+    t = c[0x2B] * f7 + 1e-08F;
+    a.at(0x1D4) = t;
+    t = c[0x2E] * t;
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    f7 = a.at(0x60);
+    if (f7 * 1e-05F + t + f7 * c[0x30] < 0.0F) {
+        f7 = (c[0x36] + 1e-05F) * f7;
+    } else {
+        t = f7 * c[0x3C];
+        if (t <= 0.0F) {
+            t = -t;
+        }
+        a.at(0x1D4) = t + 1e-08F;
+        f7 = (c[0x40] + 1e-05F) * (t + 1e-08F) + c[0x3E] * 1.52588e-05F;
+    }
+    a.at(0x5C) = f7 + 1e-08F;
+
+    f7 = a.at(0x5C);
+    t = f7 * c[0x44];
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    if (c[0x47] * 0.5F + t + 5e-06F < 0.0F) {
+        f7 = f7 * c[0x4D] + 1e-08F;
+        a.at(0x1D4) = f7;
+        f7 = c[0x50] * f7 + 1e-08F;
+    } else {
+        f7 = (c[0x57] + 1e-05F) * f7 + 5.0099998e-06F + c[0x5A] * 0.5F;
+    }
+    a.at(0x1D8) = f7;
+
+    // ---- balance stage ------------------------------------------------------------------------
+    f6 = (c[0x5F] + c[0x5E] + c[0x62]) * 0.5F + c[0x60] * a.at(0x6C) + 5.0099998e-06F
+         + c[99] * a.at(0x1D8);
+    a.at(0x1D4) = f6;
+    f7 = c[0x66] * f6 + c[0x65] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f7;
+    f7 = c[0x69] * f7 + c[0x68] * 0.5F + 1e-08F;
+    a.at(0x1D8) = f7;
+    t = f7 * c[0x6C];
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    float ka = 0.0F;
+    float kb = 0.0F;
+    if (c[0x6D] * 0.5F + t < 0.0F) {
+        ka = c[0x74];
+        kb = c[0x77];
+    } else {
+        ka = c[0x7F];
+        kb = c[0x82];
+    }
+    a.at(0x1D8) = (ka + 1e-05F) * f7 + 5.0099998e-06F + kb * 0.5F;
+    float g = (c[0x89] + 1e-05F) * a.at(0x64) + (c[0x87] + 1e-05F) * a.at(0x1D8) + 1e-08F;
+    a.at(0x60) = g;
+    f7 = c[0x8C] * g + 1e-08F;
+    a.at(0x1D4) = f7;
+    f7 = (c[0x90] + 1e-05F) * f7 + 5.0099998e-06F + c[0x93] * 0.5F;
+    a.at(0x1D4) = f7;
+    f7 = c[0x96] * f7 + 5.0099998e-06F + c[0x99] * 0.5F;
+    a.at(0x1D4) = f7;
+    float g2 = (c[0x9D] + 1e-05F) * f7 + 1e-08F;
+    g = std::clamp(g, 0.0F, 1.95F);
+    g2 = std::clamp(g2, 0.0F, 1.95F);
+    if (2.0F - g2 < g) {
+        g2 = 2.0F - g;
+    }
+
+    // ---- output stage -------------------------------------------------------------------------
+    f8 = c[0xA2] * a.at(0x44) + c[0xA1] * a.at(0x40) + (c[0xA4] + 1e-05F) * a.at(0x48) + 1e-08F;
+    a.at(0x1D4) = f8;
+    const float old188 = a.at(0x188);
+    f8 = a.at(0x4C) * c[0xA6] + f8 * 1e-05F + f8 * g2 + 1e-08F;
+    a.at(0x1D4) = f8;
+    f8 = a.at(0x48) * c[0xAA] + f8 * 1e-05F + f8 * g + 1e-08F;
+    a.at(0x44) = f8;
+    float f9 = a.at(0x4C) * c[0xAE] + f8 * 1e-05F + f8 * g + 1e-08F;
+    a.at(0x48) = f9;
+    a.at(0x180) = f8 * c[0xB4] + c[0xB3] * f9 + 1e-08F;
+    f7 = (c[0xB8] + 1e-05F) * a.at(0x180) + (c[0xB6] + 1e-05F) * a.at(0x184)
+         + old188 * 1e-05F + old188 * c[0xBA] + 1e-08F;
+    a.at(0x184) = f7;
+    f9 = (c[0xBE] + 1e-05F) * f7 + old188 * c[0xBC] + old188 * 1e-05F
+         + (c[0xC0] + 1e-05F) * a.at(0x18C) + 1e-08F;
+    a.at(0x188) = f9;
+    a.at(0x1E4) = f9 * c[0xC3] + 1e-08F;
+    a.at(0x1DC) = f9 * c[0xC4] + 1e-08F;
+
+    // ---- output mix ---------------------------------------------------------------------------
+    a.at(0x1F8) = in_left;
+    f8 = c[0x170] * a.at(0x1E4) + 1e-08F;
+    f6 = c[0x171] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f8;
+    a.at(0x1D4) = f6;
+    f8 = c[0x173] * f8 + 1e-08F;
+    a.at(0x1D4) = f8;
+    a.at(0x1F8) = c[0x174] * f6 + 1e-08F;
+    out_left = c[0x176] * f8 + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -2063,6 +2222,7 @@ enum class Processor {
     space_d, ///< dispatch 14 — two voices, one per half of the line
     guitar_multi_2, ///< dispatch 58 — compressor, overdrive, amp simulator, chorus
     guitar_multi_3, ///< dispatch 55 — compressor, balance, overdrive, phaser, chorus/delay
+    auto_wah, ///< dispatch 8 — envelope-followed wah with an LFO sweep
     efx_reverb, ///< dispatch 0x19, with the inverted output routing
     passthrough, ///< not transcribed yet: signal passes unchanged
 };
@@ -2094,6 +2254,8 @@ enum class Processor {
         return Processor::guitar_multi_2;
     case 55:
         return Processor::guitar_multi_3;
+    case 8:
+        return Processor::auto_wah;
     default:
         return Processor::passthrough;
     }
@@ -2184,6 +2346,13 @@ struct InsertionEffect::Impl {
     std::uint8_t gm3_delay_switch_latch = 0;
     int gm3_delay_read_index = 0x4000;
 
+    // Auto Wah.
+    std::array<std::uint8_t, 2> aw_mode_switch{};
+    std::array<std::uint16_t, 2> aw_mode_curve{};
+    std::array<std::uint8_t, 2> aw_mode_byte{};
+    std::uint8_t aw_type_latch = 0;
+    std::uint8_t aw_mode_latch = 0;
+
     std::array<std::uint8_t, 2> od2_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_type_latch{};
     std::array<std::uint8_t, 2> od2_amp_switch_latch{};
@@ -2268,6 +2437,7 @@ struct InsertionEffect::Impl {
     void gm2_chorus_level();
     void apply_guitar_multi_3();
     void gm3_drive_pair();
+    void apply_auto_wah();
     void bank_load(const std::array<std::uint16_t, bank_register_count>& registers_,
                    std::uint8_t frequency,
                    std::uint8_t q,
@@ -2483,6 +2653,9 @@ void InsertionEffect::Impl::load_tables(const RomImage& rom)
     read_u16s(gm3_chorus_bank_offset, gm3_chorus_bank);
     read_u16s(gm3_delay_tap_offset, gm3_delay_tap);
     read_u8s(gm3_delay_level_offset, gm3_delay_level);
+    read_u8s(aw_mode_switch_offset, aw_mode_switch);
+    read_u16s(aw_mode_curve_offset, aw_mode_curve);
+    read_u8s(aw_mode_byte_offset, aw_mode_byte);
     read_u16s(reverb_time_curve_offset, rev_time_curve);
     read_u16s(reverb_feedback_a_offset, rev_feedback_a);
     read_u16s(reverb_feedback_b_offset, rev_feedback_b);
@@ -2577,6 +2750,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::guitar_multi_3:
         apply_guitar_multi_3();
+        break;
+    case Processor::auto_wah:
+        apply_auto_wah();
         break;
     case Processor::efx_reverb:
         apply_efx_reverb();
@@ -3355,6 +3531,109 @@ void InsertionEffect::Impl::gm3_drive_pair()
         static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[5]), 0, 0x7F));
     const std::uint8_t second = params[4] == 1 ? od2_drive_alt[v] : drive_b[v];
     registers.write_pair(0xFA, drive_a[v], 0x12A, second);
+}
+
+/// `fx_param_apply_41c90` @ 0x180041C90 — Auto Wah's parameters.
+///
+/// The compressor type switch (parameter 0) and its curve (parameter 3) are the same tables and
+/// the same 0x11C/0x123 register pair the multis use; the mode (parameter 6) latches to 0/1 and
+/// programs three two-entry tables. The gain triples, level, pan and the tail's rotary-speed
+/// curve are all shared. The tail's two sums carry the block's control offsets, zero here.
+void InsertionEffect::Impl::apply_auto_wah()
+{
+    apply_common_tail();
+
+    if (changed(0x10)) {
+        const std::size_t v = params[0x10];
+        registers.write16(0x137, low_gain_f[v]);
+        registers.write16(0x135, low_gain_d[v]);
+        registers.write16(0x139, low_gain_h[v]);
+        shadow[0x10] = params[0x10];
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x80, 0);
+        registers.write_slew(0x1F0, 0);
+        const std::size_t v = params[0x11];
+        registers.write16(0x13D, high_gain_f[v]);
+        registers.write16(0x13B, high_gain_d[v]);
+        registers.write16(0x13F, high_gain_h[v]);
+        shadow[0x11] = params[0x11];
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+    }
+    if (changed(0x13)) {
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+        shadow[0x13] = params[0x13];
+    }
+
+    // ---- compressor type ----------------------------------------------------------------------
+    if (params[0] < 2) {
+        aw_type_latch = params[0];
+    } else {
+        params[0] = aw_type_latch;
+    }
+    if (changed(0)) {
+        registers.write_slew(0x134, gm3_comp_switch_a[params[0]]);
+        registers.write_slew(0x133, gm3_comp_switch_b[params[0]]);
+        registers.write_slew(0x116, gm3_comp_switch_c[params[0]]);
+        registers.write16(0x118, gm3_comp_ratio[params[0]]);
+        if (params[0] == 0) {
+            registers.write16(0x11C, 0x2000);
+            registers.write16(0x123, gm3_comp_curve_a[params[3]]);
+        } else {
+            registers.write16(0x123, 0x8000);
+            registers.write16(0x11C, gm3_comp_curve_b[params[3]]);
+        }
+        shadow[0] = aw_type_latch;
+    }
+    if (changed(1)) {
+        registers.write_index_byte(0x2B, level_curve[params[1]]);
+        shadow[1] = params[1];
+    }
+    if (changed(3)) {
+        if (params[0] == 0) {
+            registers.write16(0x11C, 0x2000);
+            registers.write16(0x123, gm3_comp_curve_a[params[3]]);
+        } else {
+            registers.write16(0x123, 0x8000);
+            registers.write16(0x11C, gm3_comp_curve_b[params[3]]);
+        }
+        shadow[3] = params[3];
+    }
+    if (changed(5)) {
+        registers.write16(0x9B, chorus_depth[params[5]]);
+        shadow[5] = params[5];
+    }
+
+    // ---- mode ---------------------------------------------------------------------------------
+    if (params[6] < 2) {
+        aw_mode_latch = params[6];
+    } else {
+        params[6] = aw_mode_latch;
+    }
+    if (changed(6)) {
+        registers.write_index_byte(0x63, aw_mode_switch[params[6]]);
+        registers.write16(0xE1, aw_mode_curve[params[6]]);
+        registers.write_index_byte(0x60, aw_mode_byte[params[6]]);
+        shadow[6] = aw_mode_latch;
+    }
+    if (changed(0x12)) {
+        registers.write_slew(0x143, pan_left[params[0x12]]);
+        registers.write_slew(0x144, pan_right[params[0x12]]);
+        shadow[0x12] = params[0x12];
+    }
+
+    // Always refreshed: the wah level and the LFO rate carry the block's control offsets.
+    const auto level = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[2]), 0, 0x7F));
+    registers.write_slew(0xDE, level_curve[level]);
+    registers.write_slew(0xDF, level_curve[level]);
+    shadow[2] = params[2];
+    const auto rate = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[4]), 0, 0x7F));
+    registers.write16(0x94, rotary_speed[rate]);
+    shadow[4] = params[4];
 }
 
 void InsertionEffect::Impl::apply_overdrive()
@@ -4143,6 +4422,13 @@ void InsertionEffect::process(std::span<const float> in_left,
                                   impl.tape_b,
                                   coef,
                                   impl.gm3_delay_read_index);
+        } else if (impl.processor == Processor::auto_wah) {
+            auto_wah_sample(in_left[n] + in_left[n],
+                            in_right[n] + in_right[n],
+                            left,
+                            right,
+                            impl.tape_a,
+                            coef);
         } else if (impl.processor == Processor::rotary) {
             rotary_sample(in_left[n] + in_left[n],
                           in_right[n] + in_right[n],
@@ -4195,6 +4481,11 @@ std::span<const float> InsertionEffect::coefficients() const
 std::span<const std::int32_t> InsertionEffect::tap_program() const
 {
     return {impl_->reverb_taps.data(), impl_->reverb_taps.size()};
+}
+
+std::span<const std::uint32_t> InsertionEffect::register_mirror() const
+{
+    return {impl_->registers.mirror_data(), static_cast<std::size_t>(register_count)};
 }
 
 std::span<const float> InsertionEffect::state_window() const

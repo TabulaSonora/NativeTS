@@ -116,6 +116,11 @@ public:
     [[nodiscard]] std::span<const float> coefficients() const;
     [[nodiscard]] std::span<const std::int32_t> tap_program() const;
 
+    /// The register mirror words (`g_fx_reg_shadow`, regs 0x80–0x1FF). A parameter that programs a
+    /// control byte with no float coefficient still lands here, so a mirror diff catches a
+    /// parameter wired to no register that a coefficient diff cannot see.
+    [[nodiscard]] std::span<const std::uint32_t> register_mirror() const;
+
     /// The state window as an algorithm addresses it: 0x80 floats from the delay line's current
     /// base, so entry `n` is the slot the transcriptions write as `a(4 * n)`. `scdec efxir` writes
     /// the same window beside its impulse response, and diffing the two names the exact slot a

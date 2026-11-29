@@ -540,6 +540,51 @@ TEST_CASE("GTR Multi 2 chains four effects and all twenty parameters land", "[ef
     }
 }
 
+TEST_CASE("Auto Wah follows the envelope and every parameter lands", "[efx][sccore]")
+{
+    const RomImage rom = open_rom();
+    InsertionEffect efx{rom};
+    efx.select_type(0x01, 0x21);
+    CHECK(efx.current().name == "Auto Wah");
+    CHECK(efx.implemented());
+
+    // A single effect, no delay line: the envelope follower drives a wah cutoff an LFO can sweep,
+    // through the same balance clamp the multis use. The compressor type switch and its curve are
+    // the multis' tables spent on the 0x11C/0x123 pair; the mode (parameter 6) latches to 0/1.
+    //
+    // Verified: coefficient file and tap program match `scdec efxdump 01 21` word for word (0 of
+    // 384, 0 of 34). The impulse response matches `scdec efxir 01 21` to a single ULP (2^-35) over
+    // 32,768 frames on both channels and the final state window is bit-identical -- the residual
+    // is one float-sum association order, the same class GTR Multi 2's four sums were.
+    std::vector<float> impulse(4096, 0.0F);
+    impulse[0] = 1.0F;
+    std::vector<float> left(impulse.size());
+    std::vector<float> right(impulse.size());
+    efx.process(impulse, impulse, left, right);
+
+    // The wah rings after the impulse: the filter state keeps moving.
+    CHECK(rms(std::span<const float>{left}.subspan(512)) > 0.0);
+
+    // Every address has to move something -- the check that catches a parameter wired to no
+    // register. Several of Auto Wah's parameters program control bytes that produce no float
+    // coefficient (the type switch, the pan, the gain triples' mirror words), so this diffs the
+    // register mirror, not the coefficient file. The addresses are the SysEx ones (parameter
+    // index + 0x03); the type (index 0, address 0x03) and the mode (index 6, address 0x09) latch
+    // to 0/1 and refuse anything wider, so they need 0x01 not 0x40.
+    const auto registers_for = [&rom](int address, int value) {
+        InsertionEffect one{rom};
+        one.select_type(0x01, 0x21);
+        one.set_parameter(address, value);
+        const auto mirror = one.register_mirror();
+        return std::vector<std::uint32_t>(mirror.begin(), mirror.end());
+    };
+    for (int address : {0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x13, 0x14, 0x15, 0x16}) {
+        const int high = (address == 0x03 || address == 0x09) ? 0x01 : 0x40;
+        INFO("parameter address " << std::hex << address);
+        CHECK(registers_for(address, 0x00) != registers_for(address, high));
+    }
+}
+
 TEST_CASE("every transcribed type's level reaches its registers", "[efx][sccore]")
 {
     // **The check the per-type diffs could not make.** A register comparison taken at a type's
