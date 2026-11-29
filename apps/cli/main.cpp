@@ -39,9 +39,26 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
+
+/// Path text as UTF-8. fs::path::string() narrows through the ANSI code page on Windows, which
+/// throws for characters the page cannot represent (a combining accent, say) and yields bytes
+/// that are not valid UTF-8 -- fatal for the JSON rows, wrong for every message. Linux's native
+/// narrow encoding is already UTF-8, so this is the same text there.
+[[nodiscard]] std::string path_text(const fs::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
 
 /// Groups a byte count with thousands separators.
 [[nodiscard]] std::string with_separators(std::int64_t value)
@@ -87,7 +104,7 @@ int info_command(const std::string& path)
     const ts::WaveRom waves{rom};
 
     const ts::BuildProfile& build = rom.build();
-    std::cout << "identified " << fs::path{path}.filename().string() << " as "
+    std::cout << "identified " << path_text(fs::path{path}.filename()) << " as "
               << build.identity().product << ' ' << build.identity().version << ' '
               << build.architecture()
               << (build.pinned() ? " (offsets are recorded in this build's coordinates)" : "")
@@ -158,23 +175,23 @@ int extract_tables_command(const std::string& path, const fs::path& output)
 
         std::ofstream stream{output / entry.name, std::ios::binary};
         if (!stream) {
-            throw std::runtime_error("Cannot write '" + (output / entry.name).string() + "'.");
+            throw std::runtime_error("Cannot write '" + path_text(output / entry.name) + "'.");
         }
         stream.write(reinterpret_cast<const char*>(data.data()),
                      static_cast<std::streamsize>(data.size()));
         if (!stream) {
-            throw std::runtime_error("Short write to '" + (output / entry.name).string() + "'.");
+            throw std::runtime_error("Short write to '" + path_text(output / entry.name) + "'.");
         }
 
         ++written;
         bytes += static_cast<std::int64_t>(data.size());
     }
 
-    std::cout << "Read " << fs::path{path}.filename().string() << " as "
+    std::cout << "Read " << path_text(fs::path{path}.filename()) << " as "
               << rom.build().identity().product << ' ' << rom.build().identity().version << ' '
               << rom.build().architecture() << ".\n"
               << "Wrote " << written << " tables (" << with_separators(bytes) << " bytes) to "
-              << output.string() << '\n';
+              << path_text(output) << '\n';
 
     if (!skipped.empty()) {
         std::cout << "Skipped " << skipped.size()
@@ -196,14 +213,14 @@ void write_interleaved(const fs::path& output,
 {
     std::ofstream stream{output, std::ios::binary};
     if (!stream) {
-        throw std::runtime_error("Cannot write '" + output.string() + "'.");
+        throw std::runtime_error("Cannot write '" + path_text(output) + "'.");
     }
     for (std::size_t i = 0; i < left.size(); ++i) {
         const float frame[2]{left[i], right[i]};
         stream.write(reinterpret_cast<const char*>(frame), sizeof(frame));
     }
     if (!stream) {
-        throw std::runtime_error("Short write to '" + output.string() + "'.");
+        throw std::runtime_error("Short write to '" + path_text(output) + "'.");
     }
 }
 
@@ -481,14 +498,14 @@ int dump_effect_command(
 
     std::ofstream stream{output, std::ios::binary};
     if (!stream) {
-        throw std::runtime_error("Cannot write '" + output.string() + "'.");
+        throw std::runtime_error("Cannot write '" + path_text(output) + "'.");
     }
     for (std::size_t i = 0; i < left.size(); ++i) {
         const float frame[2]{left[i], right[i]};
         stream.write(reinterpret_cast<const char*>(frame), sizeof(frame));
     }
 
-    std::cout << "wrote " << output.string() << ": " << samples << " stereo samples\n";
+    std::cout << "wrote " << path_text(output) << ": " << samples << " stereo samples\n";
     return 0;
 }
 
@@ -578,7 +595,7 @@ int render_command(int chorus_phase,
     ts::wav::write(output, result.left, result.right, result.sample_rate);
 
     const double seconds = static_cast<double>(result.left.size()) / result.sample_rate;
-    std::cout << midi.filename().string() << ": " << result.note_count << " notes, " << std::fixed
+    std::cout << path_text(midi.filename()) << ": " << result.note_count << " notes, " << std::fixed
               << std::setprecision(2) << seconds << " s, peak " << std::setprecision(6)
               << result.peak << "\n";
 
@@ -594,7 +611,7 @@ int render_command(int chorus_phase,
         std::cout << ", never exhausted -- identical at any higher limit\n";
     }
 
-    std::cout << "wrote " << output.string() << "\n";
+    std::cout << "wrote " << path_text(output) << "\n";
     return 0;
 }
 
@@ -723,7 +740,7 @@ int bench_command(const std::string& dll, const fs::path& midi, int iterations)
     });
 
     std::cout << '\n'
-              << midi.filename().string() << ": " << std::fixed << std::setprecision(1) << seconds
+              << path_text(midi.filename()) << ": " << std::fixed << std::setprecision(1) << seconds
               << " s, " << sequence.notes.size() << " notes\n";
     return 0;
 }
@@ -812,7 +829,7 @@ int scan_efx_command(const std::string& dll, const std::vector<fs::path>& files,
         try {
             events = ts::smf::read(file);
         } catch (const std::exception& error) {
-            std::cerr << file.string() << ": " << error.what() << '\n';
+            std::cerr << path_text(file) << ": " << error.what() << '\n';
             continue;
         }
 
@@ -957,7 +974,7 @@ int scan_efx_command(const std::string& dll, const std::vector<fs::path>& files,
         }
 
         const std::int64_t last = events.empty() ? 0 : events.back().position;
-        nlohmann::json row{{"path", file.string()},
+        nlohmann::json row{{"path", path_text(file)},
                            {"size", static_cast<std::int64_t>(fs::file_size(file))},
                            {"seconds", std::round(static_cast<double>(last) / 3200.0) / 10.0},
                            {"types", std::move(types)},
@@ -1041,7 +1058,7 @@ int export_soundfont_command(const std::string& dll,
     }
 
     ts::sf2::SflistOptions sflist;
-    sflist.file_name = output.filename().string();
+    sflist.file_name = path_text(output.filename());
     for (const auto& [name, selector] : ts::tone_map_choices()) {
         ts::sf2::SflistReport sflist_report;
         const std::string text = ts::sf2::build_sflist(
@@ -1053,11 +1070,11 @@ int export_soundfont_command(const std::string& dll,
 
         std::ofstream file{path, std::ios::binary};
         if (!file) {
-            throw std::runtime_error("Cannot write '" + path.string() + "'.");
+            throw std::runtime_error("Cannot write '" + path_text(path) + "'.");
         }
         file.write(text.data(), static_cast<std::streamsize>(text.size()));
 
-        std::cout << "  " << path.filename().string() << ": " << sflist_report.melodic_mappings
+        std::cout << "  " << path_text(path.filename()) << ": " << sflist_report.melodic_mappings
                   << " melodic (" << sflist_report.fallback_mappings << " capital-tone fallback), "
                   << sflist_report.drum_mappings << " drum\n";
     }
@@ -1065,8 +1082,23 @@ int export_soundfont_command(const std::string& dll,
     return 0;
 }
 
+// On Windows the entry point takes wide argv. CLI11's std::filesystem::path cast widens its
+// input assuming UTF-8, but narrow argv arrives in the ANSI code page: an accented path (é is
+// 0xE9 in CP1252) is then invalid UTF-8, the cast throws std::bad_conversion, and CLI11_PARSE
+// -- which catches only CLI::Error -- lets it escape main and abort the process (0xC0000409,
+// which reads as a stack overrun but is fatal-app-exit). Measured: 850 files of a 128,352-file
+// archive could not even be named. CLI11's wide-argv parse narrows through UTF-8 losslessly,
+// so the round trip holds; other platforms keep narrow main.
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
+#ifdef _WIN32
+    // Path text is UTF-8 (path_text below); make the console read it that way too.
+    SetConsoleOutputCP(CP_UTF8);
+#endif
     CLI::App app{"A native implementation of the Roland Sound Canvas VA synth voice.",
                  "tabula-sonora"};
     app.require_subcommand(1);
@@ -1289,7 +1321,7 @@ int main(int argc, char** argv)
         if (!rom.found() && !manifest->parsed()) {
             throw std::runtime_error(ts::rom_not_found_message(rom));
         }
-        const std::string dll = rom.path.string();
+        const std::string dll = path_text(rom.path);
 
         if (manifest->parsed()) {
             return manifest_command();

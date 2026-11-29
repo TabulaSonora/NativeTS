@@ -10,6 +10,14 @@ namespace fs = std::filesystem;
 /// The name the pinned build ships under, used for the working-directory fallback.
 constexpr const char* rom_file_name = "SCCore.dll";
 
+/// Path text as UTF-8: path::string() narrows through the ANSI code page on Windows and throws
+/// for characters it cannot represent; Linux's native narrow encoding is already UTF-8.
+[[nodiscard]] std::string path_text(const fs::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 } // namespace
 
 RomLocation locate_rom(const std::string& explicit_path)
@@ -34,7 +42,7 @@ RomLocation locate_rom(const std::string& explicit_path)
 
     std::error_code error;
     const fs::path beside = fs::current_path(error) / rom_file_name;
-    location.searched.push_back(beside.string());
+    location.searched.push_back(path_text(beside));
     if (!error && fs::exists(beside, error)) {
         location.path = beside;
     }

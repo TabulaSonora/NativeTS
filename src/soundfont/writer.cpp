@@ -10,6 +10,14 @@
 namespace ts::sf2 {
 namespace {
 
+/// Path text as UTF-8: path::string() narrows through the ANSI code page on Windows and throws
+/// for characters it cannot represent; Linux's native narrow encoding is already UTF-8.
+[[nodiscard]] std::string path_text(const std::filesystem::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 /// A growable little-endian byte buffer. RIFF is little-endian throughout and the sizes are only
 /// known after the fact, so chunks are built in memory and back-patched.
 class Buffer {
@@ -420,16 +428,22 @@ WriteReport write(const std::filesystem::path& path, const Bank& bank, Codec cod
     Buffer file;
     chunk(file, "RIFF", body);
 
-    std::FILE* out = std::fopen(path.string().c_str(), "wb");
+    // The wide open on Windows: a narrow fopen takes the ANSI code page, which cannot name every
+    // file the file system holds.
+#ifdef _WIN32
+    std::FILE* out = _wfopen(path.c_str(), L"wb");
+#else
+    std::FILE* out = std::fopen(path.c_str(), "wb");
+#endif
     if (out == nullptr) {
-        throw std::runtime_error("Cannot open '" + path.string() + "' for writing.");
+        throw std::runtime_error("Cannot open '" + path_text(path) + "' for writing.");
     }
     const std::size_t written =
         std::fwrite(file.data().data(), 1, file.data().size(), out);
     const bool ok = written == file.data().size();
     std::fclose(out);
     if (!ok) {
-        throw std::runtime_error("Short write to '" + path.string() + "'.");
+        throw std::runtime_error("Short write to '" + path_text(path) + "'.");
     }
 
     report.sample_count = bank.samples.size();

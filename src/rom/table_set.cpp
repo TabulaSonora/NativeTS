@@ -26,11 +26,19 @@ void require_little_endian()
     }
 }
 
+/// Path text as UTF-8: path::string() narrows through the ANSI code page on Windows and throws
+/// for characters it cannot represent; Linux's native narrow encoding is already UTF-8.
+[[nodiscard]] std::string path_text(const std::filesystem::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 [[nodiscard]] std::vector<std::uint8_t> read_whole_file(const std::filesystem::path& path)
 {
     std::ifstream stream{path, std::ios::binary};
     if (!stream) {
-        throw std::runtime_error("Cannot read '" + path.string() + "'.");
+        throw std::runtime_error("Cannot read '" + path_text(path) + "'.");
     }
     return std::vector<std::uint8_t>{std::istreambuf_iterator<char>{stream},
                                      std::istreambuf_iterator<char>{}};
@@ -93,7 +101,8 @@ TableSet TableSet::from_cache_directory(const std::filesystem::path& directory,
         const std::filesystem::path path = directory / entry.name;
         if (!std::filesystem::exists(path)) {
             throw std::runtime_error("Table cache '" + entry.name + "' not found in '"
-                                     + directory.string() + "'. Extract it from SCCore.dll first.");
+                                     + path_text(directory)
+                                     + "'. Extract it from SCCore.dll first.");
         }
 
         std::vector<std::uint8_t> bytes = read_whole_file(path);

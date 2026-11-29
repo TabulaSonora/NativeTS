@@ -18,6 +18,16 @@
 namespace ts::smf {
 namespace {
 
+/// Path text as UTF-8. fs::path::string() narrows through the ANSI code page on Windows, which
+/// throws for characters the page cannot represent -- a combining accent in a file name took
+/// down every read of that file. The name only feeds ASCII extension checks downstream, and
+/// UTF-8 is what Linux's native narrow encoding already is.
+[[nodiscard]] std::string path_text(const std::filesystem::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 /// One event as it comes off a track, before the tempo map turns ticks into time.
 struct RawEvent {
     std::int64_t tick = 0;
@@ -147,11 +157,11 @@ Song load(const std::filesystem::path& path, int sample_rate)
 {
     std::ifstream stream{path, std::ios::binary};
     if (!stream) {
-        throw std::runtime_error("Cannot read '" + path.string() + "'.");
+        throw std::runtime_error("Cannot read '" + path_text(path) + "'.");
     }
     const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>{stream},
                                          std::istreambuf_iterator<char>{}};
-    return load(data, sample_rate, path.filename().string());
+    return load(data, sample_rate, path_text(path.filename()));
 }
 
 std::vector<MidiEvent> read(const std::filesystem::path& path, int sample_rate)

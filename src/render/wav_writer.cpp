@@ -11,6 +11,14 @@
 namespace ts::wav {
 namespace {
 
+/// Path text as UTF-8: path::string() narrows through the ANSI code page on Windows and throws
+/// for characters it cannot represent; Linux's native narrow encoding is already UTF-8.
+[[nodiscard]] std::string path_text(const std::filesystem::path& path)
+{
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 void put_u32(std::vector<std::uint8_t>& out, std::uint32_t value)
 {
     out.push_back(static_cast<std::uint8_t>(value));
@@ -86,7 +94,7 @@ void write(const std::filesystem::path& path,
 
     std::ofstream stream{path, std::ios::binary};
     if (!stream) {
-        throw std::runtime_error("Cannot write '" + path.string() + "'.");
+        throw std::runtime_error("Cannot write '" + path_text(path) + "'.");
     }
     stream.write(reinterpret_cast<const char*>(header.data()),
                  static_cast<std::streamsize>(header.size()));
@@ -101,7 +109,7 @@ void write(const std::filesystem::path& path,
                  static_cast<std::streamsize>(block.size()));
 
     if (!stream) {
-        throw std::runtime_error("Short write to '" + path.string() + "'.");
+        throw std::runtime_error("Short write to '" + path_text(path) + "'.");
     }
 }
 

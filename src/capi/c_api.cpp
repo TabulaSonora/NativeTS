@@ -154,7 +154,11 @@ ts_rom* ts_rom_open(const char* path, int verification)
         }
         std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{stream},
                                         std::istreambuf_iterator<char>{}};
-        return adopt(std::move(bytes), verification, native.filename().string());
+        // UTF-8 out as in: filename().string() would narrow through the ANSI code page and
+        // throw for characters it cannot represent.
+        const auto name_utf8 = native.filename().u8string();
+        return adopt(std::move(bytes), verification,
+                     std::string(name_utf8.begin(), name_utf8.end()));
     });
 }
 

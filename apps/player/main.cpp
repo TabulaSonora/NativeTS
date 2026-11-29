@@ -254,7 +254,15 @@ void apply_channels(ts::ChannelMask& mask, const std::vector<std::string>& lists
 
 } // namespace
 
+// Wide argv on Windows: CLI11's fs::path cast assumes UTF-8, while narrow ANSI argv makes an
+// accented path throw std::bad_conversion past CLI11_PARSE's CLI::Error catch, aborting the
+// process. The full account is at the entry point of apps/cli/main.cpp; other platforms keep
+// narrow main.
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
     CLI::App app{"Play a MIDI file through the Sound Canvas engine.", "tabula-sonora-play"};
     app.footer("The ROM is found from --dll, then $TS_SCCORE_DLL, then ./SCCore.dll.");
