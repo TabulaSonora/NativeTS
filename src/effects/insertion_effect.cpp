@@ -2655,6 +2655,163 @@ void phaser_sample(float in_left,
     out_left = c[0x176] * f6 + 1e-08F;
 }
 
+/// `fx_algo_tremolo_chorus` @ 0x18003D440 — dispatch 13, Tremolo Chrs.
+///
+/// Four chorus voices off the wavetable (the same `wavetable_tap`/`phase_fold` the other chorus
+/// types use), written into the line at 0x4000/0x6000, plus two tremolo LFOs (0x40, 0x48) that
+/// modulate the left and right output stages. The voices' depth/phase coefficients are not a
+/// uniform stride, so each is spelled out. All curves are shared with the other types.
+void tremolo_chorus_sample(float in_left,
+                           float in_right,
+                           float& out_left,
+                           float& out_right,
+                           Tape& a,
+                           Tape& b,
+                           const float* c) noexcept
+{
+    float f7 = c[0] * a.at(0x1E0) + 1e-08F;
+    a.at(0x1F8) = in_right;
+    a.at(0x1D4) = f7;
+    float f10 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f10;
+    f7 = c[3] * f7 + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x1F8) = c[4] * f10 + 1e-08F;
+    out_right = c[6] * f7 + 1e-08F;
+
+    float f8 = c[10] * a.at(0x1FC) + c[0x0B] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f8;
+    f7 = c[0x0E] * f8 + 1e-08F;
+    a.at(0x1D4) = f7;
+    f7 = (c[0x12] + 1e-05F) * f7 + a.at(0x20) * c[0x10] + 1e-08F;
+    a.at(0x1D8) = f7;
+    a.at(0x1C) = (c[0x16] + 1e-05F) * f7 + a.at(0x20) * c[0x14] + 1e-08F;
+    b.tap(0) = f7 * c[0x17] + 1e-08F;
+
+    // ---- tremolo LFO 1 ------------------------------------------------------------------------
+    a.at(0x40) = phase_fold(c[0x1B] * a.at(0x44) + 1.48828e-08F + c[0x1D] * 0.00048828F);
+
+    // ---- voice 1 ------------------------------------------------------------------------------
+    float t = c[0x20] * a.at(0x40);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    TableTap tap = wavetable_tap(
+        phase_fold((c[0x22] + c[0x27]) * 0.5F + (c[0x24] + 1e-05F) * (t + 1e-08F) + 1.001e-05F), b);
+    a.at(0x1EC) = tap.next;
+    a.at(0x1E8) = tap.sample;
+    a.at(0x24) = (tap.sample * c[0x3D] + tap.fraction * tap.next) - tap.sample * tap.fraction
+                 + 1e-08F;
+    b.tap(0x4000) = c[0x41] * a.at(0x24) + c[0x40] * a.at(0x1FC) + 1e-08F;
+
+    // ---- voice 2 ------------------------------------------------------------------------------
+    float phase = phase_fold(c[0x45] * a.at(0x40) + c[0x46] * 0.5F + 1e-08F);
+    a.at(0x1D4) = phase;
+    t = c[0x49] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    tap = wavetable_tap(
+        phase_fold((c[0x4D] + 1e-05F) * (t + 1e-08F) + (c[0x4B] + c[0x50]) * 0.5F + 1.001e-05F), b);
+    a.at(0x1EC) = tap.next;
+    a.at(0x1E8) = tap.sample;
+    a.at(0x28) = (tap.sample * c[0x66] + tap.fraction * tap.next) - tap.sample * tap.fraction
+                 + 1e-08F;
+    b.tap(0x6000) = c[0x6A] * a.at(0x28) + c[0x69] * a.at(0x1F8) + 1e-08F;
+
+    // ---- voice 3 ------------------------------------------------------------------------------
+    phase = phase_fold(c[0x6E] * a.at(0x40) + c[0x6F] * 0.5F + 1e-08F);
+    a.at(0x1D4) = phase;
+    t = c[0x72] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    tap = wavetable_tap(
+        phase_fold((c[0x74] + c[0x79]) * 0.5F + (c[0x76] + 1e-05F) * (t + 1e-08F) + 1.001e-05F), b);
+    a.at(0x1EC) = tap.next;
+    a.at(0x1E8) = tap.sample;
+    a.at(0x2C) = (tap.sample * c[0x8F] + tap.fraction * tap.next) - tap.sample * tap.fraction
+                 + c[0x91] * a.at(0x24) + 1e-08F;
+
+    // ---- voice 4 ------------------------------------------------------------------------------
+    phase = phase_fold(c[0x95] * a.at(0x40) + c[0x96] * 0.5F + 1e-08F);
+    a.at(0x1D4) = phase;
+    t = c[0x99] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    tap = wavetable_tap(
+        phase_fold((c[0x9D] + 1e-05F) * (t + 1e-08F) + (c[0x9B] + c[0xA0]) * 0.5F + 1.001e-05F), b);
+    a.at(0x1EC) = tap.next;
+    a.at(0x1E8) = tap.sample;
+    a.at(0x30) = (tap.sample * c[0xB6] + tap.fraction * tap.next) - tap.sample * tap.fraction
+                 + c[0xB8] * a.at(0x28) + 1e-08F;
+
+    // ---- tremolo LFO 2 + left output ----------------------------------------------------------
+    a.at(0x48) = phase_fold(c[0xBC] * a.at(0x4C) + 1.48828e-08F + c[0xBE] * 0.00048828F);
+    t = c[0xC1] * a.at(0x48);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    f8 = c[0xC3] * a.at(0x24) + c[0xC2] * a.at(0x2C) + 1e-08F;
+    float g = c[0xC4] * (t + 1e-08F) + c[0xC6] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f8;
+    f7 = (g + 1e-05F) * f8 + 1e-08F;
+    a.at(0x1D4) = f7;
+    f10 = c[0xCE] * f7 + 1e-08F;
+    a.at(0x1D4) = f10;
+    a.at(0x180) = c[0xD1] * f10 + c[0xD0] * a.at(0x1FC) + 1e-08F;
+    float held = a.at(0x188);
+    f7 = (c[0xD5] + 1e-05F) * a.at(0x180) + (c[0xD3] + 1e-05F) * a.at(0x184) + held * 1e-05F
+         + held * c[0xD7] + 1e-08F;
+    a.at(0x184) = f7;
+    float f9 = (c[0xDB] + 1e-05F) * f7 + c[0xD9] * held + held * 1e-05F
+               + (c[0xDD] + 1e-05F) * a.at(0x18C) + 1e-08F;
+    a.at(0x188) = f9;
+    a.at(0x1E4) = f9;
+
+    // ---- right output -------------------------------------------------------------------------
+    phase = phase_fold(c[0xE2] * a.at(0x48) + 5.0099998e-06F + c[0xE4] * 0.5F);
+    a.at(0x1D4) = phase;
+    t = c[0xE7] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    a.at(0x1D4) = t + 1e-08F;
+    f9 = c[0xE9] * a.at(0x28) + c[0xE8] * a.at(0x30) + 1e-08F;
+    g = c[0xEA] * (t + 1e-08F) + c[0xEC] * 0.5F + 1e-08F;
+    a.at(0x1D4) = f9;
+    f8 = (g + 1e-05F) * f9 + 1e-08F;
+    a.at(0x1D4) = f8;
+    f7 = c[0xF4] * f8 + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x190) = c[0xF7] * f7 + c[0xF6] * a.at(0x1F8) + 1e-08F;
+    held = a.at(0x198);
+    f8 = (c[0xFB] + 1e-05F) * a.at(0x190) + (c[0xF9] + 1e-05F) * a.at(0x194) + held * 1e-05F
+         + held * c[0xFD] + 1e-08F;
+    a.at(0x194) = f8;
+    f9 = c[0xFF] * held + held * 1e-05F + (c[0x101] + 1e-05F) * f8
+         + (c[0x103] + 1e-05F) * a.at(0x19C) + 1e-08F;
+    a.at(0x198) = f9;
+    a.at(0x1DC) = f9;
+
+    // ---- output mix ---------------------------------------------------------------------------
+    a.at(0x1F8) = in_left;
+    f10 = c[0x170] * a.at(0x1E4) + 1e-08F;
+    f7 = c[0x171] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f10;
+    a.at(0x1D4) = f7;
+    f10 = c[0x173] * f10 + 1e-08F;
+    a.at(0x1D4) = f10;
+    a.at(0x1F8) = c[0x174] * f7 + 1e-08F;
+    out_left = c[0x176] * f10 + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -2671,6 +2828,7 @@ enum class Processor {
     gate_reverb, ///< dispatch 26 — gated early reflections into two twelve-tap diffuse sums
     compressor, ///< dispatch 10 — every node clamped to [-1, 1]
     phaser, ///< dispatch 5 — two LFO-modulated four-stage allpass chains
+    tremolo_chorus, ///< dispatch 13 — four wavetable voices, two tremolo LFOs
     efx_reverb, ///< dispatch 0x19, with the inverted output routing
     passthrough, ///< not transcribed yet: signal passes unchanged
 };
@@ -2710,6 +2868,8 @@ enum class Processor {
         return Processor::compressor;
     case 5:
         return Processor::phaser;
+    case 13:
+        return Processor::tremolo_chorus;
     default:
         return Processor::passthrough;
     }
@@ -2911,6 +3071,7 @@ struct InsertionEffect::Impl {
     void apply_gate_reverb();
     void apply_compressor();
     void apply_phaser();
+    void apply_tremolo_chorus();
     void bank_load(const std::array<std::uint16_t, bank_register_count>& registers_,
                    std::uint8_t frequency,
                    std::uint8_t q,
@@ -3258,6 +3419,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::phaser:
         apply_phaser();
+        break;
+    case Processor::tremolo_chorus:
+        apply_tremolo_chorus();
         break;
     case Processor::efx_reverb:
         apply_efx_reverb();
@@ -4351,6 +4515,95 @@ void InsertionEffect::Impl::apply_phaser()
     shadow[1] = params[1];
 }
 
+/// `fx_param_apply_5b230` @ 0x18005B230 — Tremolo Chrs's parameters. All curves are shared.
+void InsertionEffect::Impl::apply_tremolo_chorus()
+{
+    apply_common_tail();
+
+    if (changed(0x10)) {
+        const std::size_t v = params[0x10];
+        registers.write16(0x154, low_gain_f[v]);
+        registers.write16(0x152, low_gain_d[v]);
+        registers.write16(0x156, low_gain_h[v]);
+        registers.write16(0x17A, low_gain_f[v]);
+        registers.write16(0x178, low_gain_d[v]);
+        registers.write16(0x17C, low_gain_h[v]);
+        shadow[0x10] = params[0x10];
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x80, 0);
+        registers.write_slew(0x1F0, 0);
+        const std::size_t v = params[0x11];
+        registers.write16(0x15A, high_gain_f[v]);
+        registers.write16(0x158, high_gain_d[v]);
+        registers.write16(0x15C, high_gain_h[v]);
+        registers.write16(0x180, high_gain_f[v]);
+        registers.write16(0x17E, high_gain_d[v]);
+        registers.write16(0x182, high_gain_h[v]);
+        shadow[0x11] = params[0x11];
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+    }
+    if (changed(0x13)) {
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+        shadow[0x13] = params[0x13];
+    }
+    if (changed(0)) {
+        registers.write_slew(0x14E, 0);
+        registers.write_slew(0x174, 0);
+        const std::size_t v = params[0];
+        registers.write16(0xA1, rev_lpf_curve[v]);
+        registers.write16(0xA6, rev_lpf_curve[v]);
+        registers.write16(0xCA, rev_lpf_curve[v]);
+        registers.write16(0xCF, rev_lpf_curve[v]);
+        shadow[0] = params[0];
+        registers.write_slew(0x14E, 0x20);
+        registers.write_slew(0x174, 0x20);
+    }
+    if (changed(1)) {
+        registers.write16(0x9C, rotary_speed[params[1]]);
+        shadow[1] = params[1];
+    }
+    if (changed(2)) {
+        registers.write_slew(0x14E, 0);
+        registers.write_slew(0x174, 0);
+        const auto depth = static_cast<std::uint16_t>(chorus_depth[params[2]] >> 4);
+        registers.write16(0xA3, depth);
+        registers.write16(0xCC, depth);
+        registers.write16(0xF5, depth);
+        registers.write16(0x11C, depth);
+        shadow[2] = params[2];
+        registers.write_slew(0x14E, 0x20);
+        registers.write_slew(0x174, 0x20);
+    }
+    if (changed(3)) {
+        registers.write16(0x163, space_d_p3[params[3]]);
+        shadow[3] = params[3];
+    }
+    if (changed(5)) {
+        const std::size_t v = params[5];
+        registers.write_slew(0x144, level_curve[v]);
+        registers.write_slew(0x16A, level_curve[v]);
+        registers.write_slew(0x146, rotary_spread[v]);
+        registers.write_slew(0x16C, rotary_spread[v]);
+        shadow[5] = params[5];
+    }
+
+    // Always refreshed: the rate and the p16 pair carry the block's control offsets.
+    const auto rate = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[4]), 0, 0x7F));
+    registers.write16(0x13D, rotary_speed[rate]);
+    shadow[4] = params[4];
+    const auto p16 = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[0x0F]), 0, 0x7F));
+    registers.write_slew(0x151, rev_p16_a[p16]);
+    registers.write_slew(0x177, rev_p16_a[p16]);
+    registers.write_slew(0x150, rev_p16_b[p16]);
+    registers.write_slew(0x176, rev_p16_b[p16]);
+    shadow[0x0F] = params[0x0F];
+}
+
 void InsertionEffect::Impl::apply_overdrive()
 {
     apply_common_tail();
@@ -5168,6 +5421,14 @@ void InsertionEffect::process(std::span<const float> in_left,
                           right,
                           impl.tape_a,
                           coef);
+        } else if (impl.processor == Processor::tremolo_chorus) {
+            tremolo_chorus_sample(in_left[n] + in_left[n],
+                                  in_right[n] + in_right[n],
+                                  left,
+                                  right,
+                                  impl.tape_a,
+                                  impl.tape_b,
+                                  coef);
         } else if (impl.processor == Processor::rotary) {
             rotary_sample(in_left[n] + in_left[n],
                           in_right[n] + in_right[n],

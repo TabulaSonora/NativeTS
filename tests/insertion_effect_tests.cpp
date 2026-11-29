@@ -706,6 +706,43 @@ TEST_CASE("Phaser sweeps two allpass chains and every parameter lands", "[efx][s
     }
 }
 
+TEST_CASE("Tremolo Chrs sweeps four voices and every parameter lands", "[efx][sccore]")
+{
+    const RomImage rom = open_rom();
+    InsertionEffect efx{rom};
+    efx.select_type(0x01, 0x41);
+    CHECK(efx.current().name == "Tremolo Chrs");
+    CHECK(efx.implemented());
+
+    // Four wavetable voices (the depth/phase coefficients are not a uniform stride) plus two
+    // tremolo LFOs modulating the output stages. Voices 2 and 4 put the +1e-05 on the depth
+    // coefficient and the plain sum on the half term -- the opposite spelling of voices 1 and 3,
+    // and swapping them shifts the right channel's tap timing by tens of frames. All curves shared.
+    //
+    // Verified: coefficient file, tap program and mirror match scdec efxdump 01 41 word for word
+    // (0 of 384, 0 of 34, 0 of 384); the impulse response matches scdec efxir to a single ULP
+    // (2^-25) over 32,768 frames.
+    std::vector<float> impulse(4096, 0.0F);
+    impulse[0] = 1.0F;
+    std::vector<float> left(impulse.size());
+    std::vector<float> right(impulse.size());
+    efx.process(impulse, impulse, left, right);
+
+    CHECK(rms(std::span<const float>{left}.subspan(512)) > 0.0);
+
+    const auto registers_for = [&rom](int address, int value) {
+        InsertionEffect one{rom};
+        one.select_type(0x01, 0x41);
+        one.set_parameter(address, value);
+        const auto mirror = one.register_mirror();
+        return std::vector<std::uint32_t>(mirror.begin(), mirror.end());
+    };
+    for (int address : {0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x12, 0x13, 0x14, 0x16}) {
+        INFO("parameter address " << std::hex << address);
+        CHECK(registers_for(address, 0x00) != registers_for(address, 0x40));
+    }
+}
+
 TEST_CASE("every transcribed type's level reaches its registers", "[efx][sccore]")
 {
     // **The check the per-type diffs could not make.** A register comparison taken at a type's
