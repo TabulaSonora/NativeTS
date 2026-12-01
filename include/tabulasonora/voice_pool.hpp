@@ -47,11 +47,17 @@ struct Voice {
 /// removes a whole note rather than leaving a half-sounding remnant, which is what the engine's
 /// pair-aware stealing achieves.
 ///
-/// The stealing **policy** here — prefer a free slot, then the oldest releasing note, then the
-/// oldest held note — is a documented approximation. The engine's own allocator
-/// (`note_group_alloc`, `voice_steal_run`, `voice_steal_oldest`) was located and named during the
-/// reverse engineering but its selection rules were never traced, so this is not claimed to be
-/// faithful. It is isolated here so it can be replaced without touching any DSP.
+/// The stealing **policy** — prefer a free slot, then the oldest releasing note, then the oldest
+/// held note, taking a whole note group at once — mirrors the selection rules traced from the
+/// engine's allocator (`note_group_alloc` @ 0x1800014c0, `voice_steal_run` @ 0x180001ea0,
+/// `voice_steal_oldest` @ 0x1800022d0, `voice_steal_pair_free` @ 0x1800023f0). The engine walks an
+/// LRU note-group list and frees **releasing** groups first (`note_group_steal` takes every partial
+/// of the group), then held ones, pair-aware so a stereo note is never left half-sounding; the
+/// per-part `voice_steal_one`/`oldest`/`until` variants choose a single lowest-age partial, a pair,
+/// or retry until enough voices are free. This slot model reproduces that order — releasing first,
+/// whole-group (pair-aware) — with allocation sequence standing in for the LRU order, which coincide
+/// for sustained notes. Assign mode (single chokes the part at note-on) lives in the tone generator.
+/// The policy is isolated here so it can be refined without touching any DSP.
 class VoicePool {
 public:
     /// The hardware's polyphony, and this pool's default.

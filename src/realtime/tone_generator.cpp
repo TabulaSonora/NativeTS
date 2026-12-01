@@ -2322,8 +2322,12 @@ void ToneGenerator::Impl::gs_part_parameter(int part_index,
         break;
 
     case 0x14:
-        // Assign mode (`sysex_part_assign_mode`): single/limited/full voice assignment.
-        // Placeholder -- the voice pool has one allocation policy.
+        // Assign mode (`sysex_part_assign_mode`): the low two bits of `part+0x3d9`. The handler
+        // writes 0 for value 0 (full), 1 for value 1 (single) and 2 for anything else (limited).
+        // Single chokes the part's sounding notes at note-on (see start_note); full and limited
+        // allocate normally. GS voice reserve (`40 01 10`-`1F`) is inert on the SC-VA and is not
+        // this parameter.
+        part.assign_mode = value == 0 ? 0 : (value == 1 ? 1 : 2);
         break;
 
     case 0x15:
@@ -3487,9 +3491,10 @@ void ToneGenerator::Impl::start_note(int channel, int note, int velocity)
         return;
     }
 
-    // Mono mode flushes what the part is already sounding, which is also what lets CC#65 portamento
-    // engage -- see the gate below.
-    if (part.mono) {
+    // Mono mode and single assign mode flush what the part is already sounding, which is also what
+    // lets CC#65 portamento engage -- see the gate below. The engine's `note_group_alloc` reuse
+    // branch frees the matching channel's note groups for assign mode 1 (single).
+    if (part.mono || part.assign_mode == 1) {
         for (auto& slot : slots) {
             if (slot && !slot->finished() && slot->channel() == channel) {
                 slot->choke();
@@ -3530,7 +3535,7 @@ void ToneGenerator::Impl::start_note(int channel, int note, int velocity)
     // Mono short-circuits the check rather than re-reading it after the flush, exactly as the
     // engine does: the voices it just chased away are still fading, so a fresh count would say the
     // part is busy.
-    const bool quiet = part.mono || !any_voice_on(channel);
+    const bool quiet = part.mono || part.assign_mode == 1 || !any_voice_on(channel);
     const int glide_from = part.portamento_control_key >= 0 ? part.portamento_control_key
                            : (part.portamento_on && quiet)  ? part.last_key
                                                             : -1;

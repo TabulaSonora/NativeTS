@@ -191,8 +191,8 @@ TEST_CASE("the pool steals whole notes, not half of them", "[stream]")
 
 TEST_CASE("a free slot is preferred, then the oldest releasing note", "[stream]")
 {
-    // The policy itself is an acknowledged approximation -- the engine's own selection rules were
-    // never traced -- but it is deterministic, and these are the properties it claims.
+    // The selection rules traced from the engine (voice_steal_run frees releasing note groups first,
+    // then held, whole-group/pair-aware); these are the properties the slot model reproduces.
     VoicePool pool;
 
     const Voice first = pool.allocate(0, 60, 100, pool.begin_note_group());
@@ -208,6 +208,21 @@ TEST_CASE("a free slot is preferred, then the oldest releasing note", "[stream]"
 
     pool.reset();
     CHECK(pool.active_count() == 0);
+}
+
+TEST_CASE("the pool steals a releasing note before a held one", "[stream]")
+{
+    // The traced selection order: voice_steal_run frees releasing note groups first, then held.
+    VoicePool pool(2, false);
+    const Voice held = pool.allocate(0, 60, 100, pool.begin_note_group());
+    const Voice releasing = pool.allocate(0, 62, 100, pool.begin_note_group());
+    CHECK(pool.release(0, 62) == 1);
+    REQUIRE(releasing.state() == VoiceState::releasing);
+
+    // The pool is full; the next note must take the releasing slot, leaving the held note sounding.
+    const Voice third = pool.allocate(0, 64, 100, pool.begin_note_group());
+    CHECK(third.index == releasing.index);
+    CHECK(held.state() == VoiceState::held);
 }
 
 TEST_CASE("a running engine holds a note indefinitely", "[stream][sccore]")
@@ -616,6 +631,49 @@ TEST_CASE("GS part parameters arrive over SysEx", "[stream][sccore]")
     CHECK(generator.part(0).master() == 127);
     generator.send_channel(0x90, 60, 100);
     CHECK(generator.note_count() == 1);
+}
+
+TEST_CASE("GS assign mode maps single/limited/full and single chokes the part", "[stream][sccore]")
+{
+    const RomImage rom =
+        RomImage::open(testdata::require_sccore().string(), RomVerification::quick);
+    NoteRenderer notes{rom};
+    ToneGenerator generator{notes};
+    std::vector<float> left(ToneGenerator::block_size);
+    std::vector<float> right(ToneGenerator::block_size);
+
+    // sysex_part_assign_mode writes the low two bits of part+0x3d9: 0 full, 1 single, 2 limited
+    // (anything above 1 lands on limited).
+    generator.send_sysex(dt1({0x40, 0x11, 0x14, 0}));
+    CHECK(generator.part(0).assign_mode == 0);
+    generator.send_sysex(dt1({0x40, 0x11, 0x14, 1}));
+    CHECK(generator.part(0).assign_mode == 1);
+    generator.send_sysex(dt1({0x40, 0x11, 0x14, 2}));
+    CHECK(generator.part(0).assign_mode == 2);
+    generator.send_sysex(dt1({0x40, 0x11, 0x14, 5}));
+    CHECK(generator.part(0).assign_mode == 2);
+
+    // Single chokes the part's sounding notes at each note-on (the note_group_alloc reuse branch),
+    // so a run of sustained notes accumulates less energy than full polyphony, where they overlap.
+    const auto energy = [&](int mode) {
+        generator.reset();
+        generator.send_sysex(dt1({0x40, 0x11, 0x14, mode}));
+        double sum = 0.0;
+        for (int note : {60, 64, 67, 72}) {
+            generator.send_channel(0x90, note, 100);
+            for (int block = 0; block < 8; ++block) {
+                generator.render(left, right);
+                for (float v : left) {
+                    sum += std::abs(static_cast<double>(v));
+                }
+            }
+        }
+        return sum;
+    };
+    const double full = energy(0);
+    const double single = energy(1);
+    REQUIRE(full > 0.0);
+    CHECK(single < full);
 }
 
 TEST_CASE("drum setup SysEx writes the per-key planes", "[stream][sccore]")

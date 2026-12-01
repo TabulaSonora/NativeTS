@@ -295,6 +295,12 @@ public:
     /// Whether CC#126 mono mode is on, which flushes the part's voices at each note-on.
     bool mono = false;
 
+    /// GS assign mode (`40 1x 14`, the low two bits of the engine's `part+0x3d9`): 0 full (poly),
+    /// 1 single, 2 limited. Single chokes the part's sounding notes at each note-on, the way the
+    /// engine's `note_group_alloc` reuse branch frees the matching channel's note groups; full and
+    /// limited allocate normally. Distinct from CC#126 mono, which is a separate receive flag.
+    int assign_mode = 0;
+
     /// Whether the CC#67 soft pedal is down. Binary -- the engine reads only bit 6
     /// (`cc67_soft_pedal`). Latched but not yet consumed by the voice path.
     bool soft = false;
