@@ -225,6 +225,36 @@ TEST_CASE("the pool steals a releasing note before a held one", "[stream]")
     CHECK(held.state() == VoiceState::held);
 }
 
+TEST_CASE("LRU spares a re-used group even when a partial's allocation is old", "[stream]")
+{
+    // voice_steal_run walks the LRU note-group list, so a group re-struck recently is spared ahead
+    // of an untouched older one -- even if one of its partials still carries an old allocation
+    // stamp. Allocation sequence alone would steal that old partial and split the re-used note.
+    VoicePool pool(4, false);
+    const int a = pool.begin_note_group();
+    const int b = pool.begin_note_group();
+    pool.allocate(0, 60, 100, a); // slot 0
+    pool.allocate(0, 60, 100, a); // slot 1
+    pool.allocate(0, 62, 100, b); // slot 2
+    pool.allocate(0, 62, 100, b); // slot 3
+
+    // A's first partial finishes and is re-struck into the free slot: group A becomes most-recent.
+    pool.free_slot(0);
+    pool.allocate(0, 60, 100, a); // slot 0 again, group A's LRU now newest
+    pool.release(0, 60);          // A releasing (slots 0, 1)
+    pool.release(0, 62);          // B releasing (slots 2, 3)
+
+    // Capture the group at steal time: the slot the new note reuses is reassigned afterwards.
+    std::vector<int> stolen_groups;
+    pool.stealing = [&](int index) { stolen_groups.push_back(pool.note_group_of(index)); };
+    pool.allocate(0, 64, 100, pool.begin_note_group());
+
+    // B is the least-recently-used releasing group; A was re-used, so its old partial is spared.
+    REQUIRE(stolen_groups.size() == 2);
+    CHECK(stolen_groups[0] == b);
+    CHECK(stolen_groups[1] == b);
+}
+
 TEST_CASE("a running engine holds a note indefinitely", "[stream][sccore]")
 {
     // This is what the offline path cannot express: it has no notion of now, so a note's length has

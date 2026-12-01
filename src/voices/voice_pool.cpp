@@ -77,6 +77,14 @@ Voice VoicePool::allocate(int channel, int note, int velocity, int note_group)
     note_group_[slot] = note_group;
     sequence_[slot] = ++counter_;
 
+    // Move the group to most-recently-used, as note_group_lru_push appends to the LRU tail. A
+    // re-struck group thus outranks an untouched older one when the next steal chooses a victim.
+    const auto group = static_cast<std::size_t>(note_group);
+    if (group >= group_lru_.size()) {
+        group_lru_.resize(group + 1, 0);
+    }
+    group_lru_[group] = ++lru_counter_;
+
     return Voice{this, index};
 }
 
@@ -99,7 +107,9 @@ void VoicePool::reset() noexcept
     // whole ever ran out of voices is a property of the render, not of the stretch since the last
     // reset.
     counter_ = 0;
+    lru_counter_ = 0;
     next_note_group_ = 0;
+    group_lru_.clear();
 }
 
 std::vector<Voice> VoicePool::active() const
@@ -125,12 +135,20 @@ int VoicePool::find_free() const noexcept
 
 int VoicePool::find_oldest(VoiceState state) const noexcept
 {
+    // Least-recently-used note group in this state, the order voice_steal_run walks the LRU list.
+    // The group's last-use stamp (not the slot's allocation sequence) is the key, so a re-struck
+    // group is spared ahead of an untouched older one. Lowest slot index breaks ties.
     int best = -1;
     std::int64_t oldest = std::numeric_limits<std::int64_t>::max();
     for (int i = 0; i < capacity_; ++i) {
         const auto slot = static_cast<std::size_t>(i);
-        if (state_[slot] == state && sequence_[slot] < oldest) {
-            oldest = sequence_[slot];
+        if (state_[slot] != state) {
+            continue;
+        }
+        const auto group = static_cast<std::size_t>(note_group_[slot]);
+        const std::int64_t lru = group < group_lru_.size() ? group_lru_[group] : 0;
+        if (lru < oldest) {
+            oldest = lru;
             best = i;
         }
     }

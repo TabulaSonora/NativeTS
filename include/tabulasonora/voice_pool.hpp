@@ -126,7 +126,14 @@ public:
     [[nodiscard]] int active_count() const noexcept;
 
     /// Starts a new note group, to be shared by that note's partials.
-    [[nodiscard]] int begin_note_group() noexcept { return ++next_note_group_; }
+    [[nodiscard]] int begin_note_group() noexcept
+    {
+        const int group = ++next_note_group_;
+        if (static_cast<std::size_t>(group) >= group_lru_.size()) {
+            group_lru_.resize(static_cast<std::size_t>(group) + 1, 0);
+        }
+        return group;
+    }
 
     /// Allocates one voice, stealing if necessary.
     [[nodiscard]] Voice allocate(int channel, int note, int velocity, int note_group);
@@ -188,12 +195,19 @@ private:
     std::vector<int> note_group_;
     std::vector<std::int64_t> sequence_;
 
+    /// Per-note-group last-use stamp, indexed by group id. The engine walks an LRU note-group list
+    /// (`note_group_lru_push` appends to the tail; `voice_steal_run` frees from the head), so a
+    /// re-struck group moves to most-recent and an untouched older group is stolen first. Allocation
+    /// sequence alone cannot express that re-use ordering.
+    std::vector<std::int64_t> group_lru_;
+
     int steal_count_ = 0;
     int growth_count_ = 0;
     int capacity_ = default_polyphony;
     int high_water_ = default_polyphony;
     bool growing_ = false;
     std::int64_t counter_ = 0;
+    std::int64_t lru_counter_ = 0;
     int next_note_group_ = 0;
 };
 
