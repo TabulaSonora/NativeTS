@@ -3020,6 +3020,16 @@ struct InsertionEffect::Impl {
     /// curves (proven by poking `40 03 13` in the live engine and watching the pair register).
     std::array<std::uint8_t, parameter_bytes> shadow{};
 
+    // The module's staging block (`dee8`) lags the live params by several blocks after a select,
+    // so its handler compares the PRE-select parameters against the shadow, not the freshly-loaded
+    // defaults. `staging` holds that pre-select snapshot; `staging_select` marks a user-facing
+    // select (the power-on selects leave it clear so the verified tap-program foundation is
+    // untouched). `changed_staging` consults it for the branches this governs; every other branch
+    // keeps the live-param compare, which is what holds the sixteen already-verified types
+    // word-for-word.
+    std::array<std::uint8_t, parameter_bytes> staging{};
+    bool staging_select = false;
+
     int record_index = 0;
     int dispatch = 0;
     Processor processor = Processor::thru;
@@ -3083,6 +3093,18 @@ struct InsertionEffect::Impl {
     [[nodiscard]] bool changed(int index) const noexcept
     {
         return params[static_cast<std::size_t>(index)] != shadow[static_cast<std::size_t>(index)];
+    }
+
+    // Change detection for the branches whose select-time behaviour the staging block governs.
+    // The module compares the lagging staging byte against the shadow, so on a fresh select these
+    // branches see staging == shadow (both still the previous type's value) and stay quiet, leaving
+    // the preset fill — where the live-param compare would fire them against the factory latches.
+    // Outside a select the staging snapshot is stale, so fall back to the live-param compare.
+    [[nodiscard]] bool changed_staging(int index) const noexcept
+    {
+        const auto i = static_cast<std::size_t>(index);
+        const auto live = staging_select ? staging[i] : params[i];
+        return live != shadow[i];
     }
 };
 
@@ -3334,6 +3356,10 @@ void InsertionEffect::Impl::select_key(std::uint16_t key)
     record_index = found >= 0 ? found : 0;
     const EfxRecord& record = directory[static_cast<std::size_t>(record_index)];
 
+    // The staging block (`dee8`) still holds the previous type's parameters when a select lands;
+    // snapshot it before the defaults overwrite the live block.
+    staging = params;
+
     // `fx_get_default_params_for_type`: the type's defaults become the live block. The control
     // bytes past 0x1B are SysEx state of their own and survive a type change.
     std::copy(record.defaults.begin(), record.defaults.end(), params.begin());
@@ -3357,6 +3383,14 @@ void InsertionEffect::Impl::select_algorithm(int index)
     registers.set_width_map(width_maps[static_cast<std::size_t>(dispatch)].data());
     if (index == 1) {
         registers.clear_coefficients();
+    } else {
+        // The preset region starts from the factory anti-denormal zero on every select, the basis
+        // `GsReset` gives the module before its preset fill. A width map that leaves a slot
+        // unwritten (GTR Multi 3's reg 0x8A is a high byte, its coefficient landing one slot on)
+        // then reads that zero rather than a stale value carried over from the previous type.
+        for (int i = 0x0A; i < 0x170; ++i) {
+            registers.coef[static_cast<std::size_t>(i)] = anti_denormal;
+        }
     }
     const auto [offset, length] = preset_slices[static_cast<std::size_t>(index)];
     registers.fill_preset(
@@ -4060,7 +4094,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[4] = gm3_od_type_latch;
     }
-    if (changed(4)) {
+    if (changed_staging(4)) {
         registers.write_slew(0x16E, 0);
         registers.write_slew(0x16D, 0);
         registers.write_index_byte(0x66, 0);
@@ -4082,18 +4116,18 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[6] = gm3_chorus_type_latch;
     }
-    if (changed(6)) {
+    if (changed_staging(6)) {
         amp_bank_program(gm3_chorus_bank, gm3_chorus_type_latch, params[7]);
         shadow[6] = gm3_chorus_type_latch;
     }
-    if (changed(8)) {
+    if (changed_staging(8)) {
         const std::size_t v = params[8];
         registers.write16(0x12D, low_gain_f[v]);
         registers.write16(0x12B, low_gain_d[v]);
         registers.write16(0x12F, low_gain_h[v]);
         shadow[8] = params[8];
     }
-    if (changed(9)) {
+    if (changed_staging(9)) {
         const std::size_t v = params[9];
         registers.write_slew(0x139, 0);
         registers.write16(0x133, high_gain_f[v]);
@@ -5238,7 +5272,9 @@ const std::vector<EfxRecord>& InsertionEffect::directory() const
 
 void InsertionEffect::select_type(int msb, int lsb)
 {
+    impl_->staging_select = true;
     impl_->select_key(static_cast<std::uint16_t>(((msb & 0xFF) << 8) | (lsb & 0xFF)));
+    impl_->staging_select = false;
 }
 
 void InsertionEffect::set_parameter(int address, int value)
