@@ -251,6 +251,18 @@ TEST_CASE("send gains are linear in the controller", "[effects]")
     CHECK_THAT(SystemDelay::send_gain(127), WithinAbs(DelayPresets::send_at_full_scale, 1e-12));
 }
 
+TEST_CASE("chorus and reverb part sends share the module's full-scale gain", "[effects]")
+{
+    // The three-render isolation on panwet (chorus wet = full minus no-chorus, engine against the
+    // module's own render) read 0.336 at the old chorus scalar 0.3428 -- a 2.98x return deficit --
+    // while the reverb leg read 1.023 at 1.02. The module's part send law is the same for both, so
+    // the chorus full-scale gain matches the reverb's (0.3428 / 0.336 = 1.020); with the two equal
+    // the chorus leg reads 1.000. The old 0.3428 had been matched to a standalone Python model whose
+    // effective gain differed from this network's.
+    CHECK_THAT(ChorusPresets::send_at_full_scale,
+               WithinAbs(ReverbPresets::send_at_full_scale, 1e-9));
+}
+
 TEST_CASE("a delay preset compiles to tap lengths and gains", "[effects]")
 {
     testdata::require_effect_presets();

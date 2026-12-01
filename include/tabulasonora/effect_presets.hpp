@@ -97,8 +97,15 @@ struct ReverbPresets {
 
 /// The eight GS chorus types plus the power-on default.
 struct ChorusPresets {
-    /// Send-bus gain at controller 127.
-    static constexpr double send_at_full_scale = 0.3428;
+    /// Send-bus gain at controller 127. The part send uses the same linear law as the reverb's
+    /// (CC#91), and the module's chorus send gain at full scale matches it: the three-render
+    /// isolation on panwet (chorus wet = full minus no-chorus, engine against the module's own
+    /// render) read 0.336 at the old 0.3428 -- a 2.98x return deficit -- and 0.3428/0.336 = 1.020.
+    /// The earlier 0.3428 had been RMS-matched to a standalone Python chorus model whose effective
+    /// gain differed from this network's; measured against the module render directly it over-
+    /// attenuated by ~3x. The reverb leg of the same isolation reads 1.023 at its 1.02, the residual
+    /// both legs now share.
+    static constexpr double send_at_full_scale = 1.02;
 
     std::vector<std::string> type_names;
     ChorusPreset defaults;
