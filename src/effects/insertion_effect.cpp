@@ -2061,22 +2061,28 @@ void guitar_multi_3_sample(float in_left,
     a.at(0x180) = f6;
 
     // ---- output mix -----------------------------------------------------------------------------
-    // `dsp_store` and `dsp_mul` carry no epsilon; only the `dsp_add_eps` nodes do. The mix reads
-    // the 0x1D4 scratch back between the two gains, so the epsilon lands inside the product.
+    // `dsp_store` and `dsp_mul` carry no epsilon; only the `dsp_add_eps` nodes do. The module keeps
+    // TWO scratches here: the add_eps/store node (0x1D4) and the mul output, a separate slot kept
+    // in a local. Each mul reads 0x1D4 *before* the next add_eps overwrites it, so the cross path
+    // (0x1E4 * c[0x170]) runs through c[0x173] and c[0x176] to out_left, while the direct input
+    // (in_left * c[0x171]) runs through c[0x174] to the right state. Storing both sums to 0x1D4
+    // before reading it back lands the direct impulse on out_left and drops the c[0x176] gain.
     const float store = c[0x16A] * a.at(0x1F8) + f6 * c[0x16B];
     a.at(0x1E4) = f6 * c[0x169] + c[0x168] * a.at(0x1FC) + 1e-08F;
     a.at(0x1DC) = store + 1e-08F;
-    float left = a.at(0x1E4) * c[0x170];
+    const float cross = a.at(0x1E4) * c[0x170];
     a.at(0x1F8) = in_left;
     const float left_in = a.at(0x1F8) * c[0x171];
-    a.at(0x1D4) = left + 1e-08F;
+    a.at(0x1D4) = cross + 1e-08F;
+    const float left = a.at(0x1D4) * c[0x173];
     a.at(0x1D4) = left_in + 1e-08F;
-    left = a.at(0x1D4) * c[0x173];
-    a.at(0x1D4) = left + 1e-08F;
     const float right = a.at(0x1D4) * c[0x174];
+    a.at(0x1D4) = left + 1e-08F;
+    const float out_l = a.at(0x1D4) * c[0x176];
     a.at(0x1D4) = right + 1e-08F;
-    a.at(0x1F8) = right + 1e-08F;
-    out_left = left + 1e-08F;
+    a.at(0x1F8) = a.at(0x1D4);
+    a.at(0x1D4) = out_l + 1e-08F;
+    out_left = a.at(0x1D4);
 }
 
 /// `fx_algo_auto_wah` @ 0x18000CBE0 — dispatch 8, Auto Wah.
