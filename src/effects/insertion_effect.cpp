@@ -1909,7 +1909,7 @@ void guitar_multi_3_sample(float in_left,
     // ---- overdrive ----------------------------------------------------------------------------
     f9 = c[0x63] * f8 + 1e-08F;
     a.at(0x1D4) = f9;
-    f10 = c[0x66] * f9 + c[0x5F] * f5 + 1e-08F;
+    f10 = c[0x66] * f9 + c[0x65] * a.at(0x1FC) + 1e-08F;
     a.at(0x1D4) = f10;
     float f12 = f10 * 1e-05F + old20 * c[0x68] + f10 * c[0x6A] + 1e-08F;
     a.at(0x104) = f12;
