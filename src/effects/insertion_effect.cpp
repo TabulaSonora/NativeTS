@@ -4035,7 +4035,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
 {
     apply_common_tail();
 
-    if (changed(0x13)) {
+    if (changed_staging(0x13)) {
         registers.write_slew(0x80, level_curve[params[0x13]]);
         registers.write_slew(0x1F0, level_curve[params[0x13]]);
         shadow[0x13] = params[0x13];
@@ -4047,7 +4047,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[0] = gm3_comp_type_latch;
     }
-    if (changed(0)) {
+    if (changed_staging(0)) {
         registers.write_slew(0xDF, gm3_comp_switch_a[params[0]]);
         registers.write_slew(0xE0, gm3_comp_switch_b[params[0]]);
         registers.write_slew(0xC0, gm3_comp_switch_c[params[0]]);
@@ -4061,7 +4061,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
         }
         shadow[0] = gm3_comp_type_latch;
     }
-    if (changed(2)) {
+    if (changed_staging(2)) {
         if (params[0] == 0) {
             registers.write16(0xC6, 0x2000);
             registers.write16(0xD0, gm3_comp_curve_a[params[2]]);
@@ -4078,7 +4078,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[3] = gm3_od_switch_latch;
     }
-    if (changed(3)) {
+    if (changed_staging(3)) {
         registers.write_slew(0xE6, amp_switch_a[params[3]]);
         registers.write_slew(0xE5, amp_switch_b[params[3]]);
         shadow[3] = gm3_od_switch_latch;
@@ -4088,7 +4088,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[7] = gm3_amp_switch_latch;
     }
-    if (changed(7)) {
+    if (changed_staging(7)) {
         registers.write_slew(0x16B, amp_switch_a[params[7]]);
         registers.write_slew(0x16A, amp_switch_b[params[7]]);
         shadow[7] = gm3_amp_switch_latch;
@@ -4149,7 +4149,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[0x0A] = gm3_chorus_switch_latch;
     }
-    if (changed(0x0A)) {
+    if (changed_staging(0x0A)) {
         registers.write_slew(0x16E, amp_switch_a[params[0x0A]]);
         registers.write_slew(0x16D, amp_switch_b[params[0x0A]]);
         shadow[0x0A] = gm3_chorus_switch_latch;
@@ -4161,7 +4161,7 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
     } else {
         params[0x0B] = gm3_delay_switch_latch;
     }
-    if (changed(0x0B)) {
+    if (changed_staging(0x0B)) {
         registers.write_slew(0x1AC, 0);
         registers.write_slew(0x1D7, 0);
         registers.write_slew(0x177, 0);
@@ -4176,11 +4176,11 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
         registers.write_slew(0x1AC, level_curve[params[0x0F]]);
         registers.write_slew(0x1D7, level_curve[params[0x0F]]);
     }
-    if (changed(0x0C)) {
+    if (changed_staging(0x0C)) {
         registers.write16(0x181, gm2_p15_curve[params[0x0C]]);
         shadow[0x0C] = params[0x0C];
     }
-    if (changed(0x0D)) {
+    if (changed_staging(0x0D)) {
         registers.write_slew(0x1AC, 0);
         registers.write_slew(0x1D7, 0);
         registers.write_slew(0x177, 0);
@@ -4192,16 +4192,16 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
         registers.write_slew(0x1AC, level_curve[params[0x0F]]);
         registers.write_slew(0x1D7, level_curve[params[0x0F]]);
     }
-    if (changed(0x0E)) {
+    if (changed_staging(0x0E)) {
         registers.write_slew(0x177, gm2_p17_curve[params[0x0E]]);
         shadow[0x0E] = params[0x0E];
     }
-    if (changed(0x0F)) {
+    if (changed_staging(0x0F)) {
         registers.write_slew(0x1AC, level_curve[params[0x0F]]);
         registers.write_slew(0x1D7, level_curve[params[0x0F]]);
         shadow[0x0F] = params[0x0F];
     }
-    if (changed(0x10)) {
+    if (changed_staging(0x10)) {
         registers.write_slew(0x1E9, 0);
         registers.write_slew(0x1EB, 0);
         registers.write_slew(0x1D8, 0);
@@ -4211,11 +4211,11 @@ void InsertionEffect::Impl::apply_guitar_multi_3()
         registers.write_slew(0x1E9, level_curve[params[0x12]]);
         registers.write_slew(0x1EB, level_curve[params[0x12]]);
     }
-    if (changed(0x11)) {
+    if (changed_staging(0x11)) {
         registers.write_slew(0x1D8, gm3_delay_level[params[0x11]]);
         shadow[0x11] = params[0x11];
     }
-    if (changed(0x12)) {
+    if (changed_staging(0x12)) {
         registers.write_slew(0x1E9, level_curve[params[0x12]]);
         registers.write_slew(0x1EB, level_curve[params[0x12]]);
         shadow[0x12] = params[0x12];
