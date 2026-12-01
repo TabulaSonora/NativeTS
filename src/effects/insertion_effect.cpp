@@ -148,6 +148,18 @@ constexpr std::int64_t rotary_spread_offset = file_offset(0x18198F040); // u8  -
 /// The chorus depth curve, u16. Hexa Chorus takes it >> 4, Space D >> 6.
 constexpr std::int64_t chorus_depth_offset = file_offset(0x18198B6E0);
 
+// St. Chorus (`fx_param_apply_58f40`). The gain triples, level, depth (b8e0), chorus_depth (b6e0)
+// and the p16 pair (b5e0/b660) are shared; these are the tables it alone reads. The two chorus
+// types each spend three u8 banks on the same six registers; type 0 hard-wires them.
+constexpr std::int64_t sc_type1_a_offset = file_offset(0x18198EE40); // u8 -> 0xA4, 0xAD
+constexpr std::int64_t sc_type1_b_offset = file_offset(0x18198EAF0); // u8 -> 0xA5, 0xAE
+constexpr std::int64_t sc_type1_c_offset = file_offset(0x18198EEC0); // u8 -> 0xA6, 0xAF
+constexpr std::int64_t sc_type2_a_offset = file_offset(0x18198EC00); // u8 -> 0xA4, 0xAD
+constexpr std::int64_t sc_type2_b_offset = file_offset(0x18198E9E0); // u8 -> 0xA5, 0xAE
+constexpr std::int64_t sc_type2_c_offset = file_offset(0x18198ED00); // u8 -> 0xA6, 0xAF
+constexpr std::int64_t sc_p6_curve_offset = file_offset(0x18198EF40);  // u16 -> 0xF9
+constexpr std::int64_t sc_drive_curve_offset = file_offset(0x18198B7E0); // u16 -> 0xB7
+
 // GTR Multi 2 (`fx_param_apply_49e40`). A multi-effect: compressor, overdrive, amp simulator and
 // chorus, twenty parameters across the four. It reuses the Overdrive's curves, the OD / OD2
 // nineteen-register bank and both bank loaders, and adds four curves of its own.
@@ -2818,6 +2830,117 @@ void tremolo_chorus_sample(float in_left,
     out_left = c[0x176] * f10 + 1e-08F;
 }
 
+/// `fx_algo_stereo_chorus` @ 0x18000F340: two chorus voices, one per channel, off a shared delay
+/// line. The input conditioner and two one-pole filters feed the line at 0 and 0x4000; each voice
+/// has its own LFO (folded, the nudges riding in the constants) reading the line as a wavetable,
+/// then a two-stage allpass tail. Voice 1 takes the left output through the output conditioner.
+void stereo_chorus_sample(float in_left,
+                          float in_right,
+                          float& out_left,
+                          float& out_right,
+                          Tape& a,
+                          Tape& b,
+                          const float* c) noexcept
+{
+    a.at(0x1F8) = in_right;
+    float f6 = c[0] * a.at(0x1E0) + 1e-08F;
+    float f8 = c[1] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1D4) = f8;
+    f6 = c[3] * f6 + 1e-08F;
+    a.at(0x1D4) = f6;
+    a.at(0x1F8) = c[4] * f8 + 1e-08F;
+    out_right = c[6] * f6 + 1e-08F;
+
+    // Filter 1, state pair 0x80/0x1C.
+    f6 = c[0x0A] * a.at(0x40) + c[0x0B] * a.at(0x1FC) + 1e-08F;
+    a.at(0x1D4) = f6;
+    f6 = (c[0x0F] + 1e-05F) * f6 + c[0x0D] * a.at(0x20) + 1e-08F;
+    a.at(0x80) = f6;
+    a.at(0x1C) = (c[0x13] + 1e-05F) * f6 + c[0x11] * a.at(0x20) + 1e-08F;
+
+    // Filter 2, state pair 0x8C/0x24.
+    f8 = c[0x17] * a.at(0x48) + c[0x18] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f8;
+    a.at(0x8C) = (c[0x1C] + 1e-05F) * f8 + c[0x1A] * a.at(0x28) + 1e-08F;
+    a.at(0x24) = (c[0x20] + 1e-05F) * a.at(0x8C) + c[0x1E] * a.at(0x28) + 1e-08F;
+
+    // The line: two writes, at 0 and 0x4000.
+    float f9 = c[0x24] * f6 + c[0x25] * a.at(0x84) + c[0x26] * a.at(0x88) + 1e-08F;
+    a.at(0x84) = f9;
+    b.tap(0) = c[0x29] * f9 + 1e-08F;
+    f9 = c[0x2E] * a.at(0x90) + c[0x2D] * a.at(0x8C) + c[0x2F] * a.at(0x94) + 1e-08F;
+    a.at(0x90) = f9;
+    b.tap(0x4000) = c[0x32] * f9 + 1e-08F;
+
+    // Voice 1: LFO at 0x54, wavetable, allpass tail 0x180/0x184/0x188.
+    a.at(0x54) = phase_fold(c[0x36] * a.at(0x58) + 1.48828e-08F + c[0x38] * 0.00048828F);
+    float t = c[0x3B] * a.at(0x54);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    t += 1e-08F;
+    a.at(0x1D4) = t;
+    a.at(0x1D8) = (t + 1e-05F) * t + 1e-08F;
+    float f7 = c[0x43] * a.at(0x1D8) + c[0x42] * t + 1e-08F;
+    a.at(0x1D4) = f7;
+    const TableTap tap1 = wavetable_tap(
+        phase_fold((c[0x45] + c[0x4A]) * 0.5F + (c[0x47] + 1e-05F) * f7 + 1.001e-05F), b);
+    a.at(0x1EC) = tap1.next;
+    a.at(0x1E8) = tap1.sample;
+    f7 = tap1.sample * c[0x60] + tap1.fraction * tap1.next - tap1.sample * tap1.fraction + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x3C) = c[0x64] * f7 + 1e-08F;
+    const float held1 = a.at(0x188);
+    a.at(0x180) = c[0x67] * a.at(0x3C) + c[0x66] * a.at(0x1FC) + 1e-08F;
+    f7 = (c[0x6B] + 1e-05F) * a.at(0x180) + (c[0x69] + 1e-05F) * a.at(0x184)
+         + held1 * 1e-05F + held1 * c[0x6D] + 1e-08F;
+    a.at(0x184) = f7;
+    f9 = c[0x6F] * held1 + held1 * 1e-05F + (c[0x71] + 1e-05F) * f7
+         + (c[0x73] + 1e-05F) * a.at(0x18C) + 1e-08F;
+    a.at(0x188) = f9;
+    a.at(0x1E4) = f9;
+
+    // Voice 2: LFO reads voice 1's phase, wavetable, allpass tail 0x190/0x194/0x198.
+    a.at(0x1D4) = phase_fold(c[0x78] * a.at(0x54) + 5.0099998e-06F + c[0x7A] * 0.5F);
+    t = c[0x7D] * a.at(0x1D4);
+    if (t <= 0.0F) {
+        t = -t;
+    }
+    t += 1e-08F;
+    a.at(0x1D4) = t;
+    a.at(0x1D8) = (t + 1e-05F) * t + 1e-08F;
+    f7 = c[0x85] * a.at(0x1D8) + c[0x84] * t + 1e-08F;
+    a.at(0x1D4) = f7;
+    const TableTap tap2 = wavetable_tap(
+        phase_fold((c[0x87] + c[0x8C]) * 0.5F + (c[0x89] + 1e-05F) * f7 + 1.001e-05F), b);
+    a.at(0x1EC) = tap2.next;
+    a.at(0x1E8) = tap2.sample;
+    f7 = tap2.sample * c[0xA3] + tap2.fraction * tap2.next - tap2.sample * tap2.fraction + 1e-08F;
+    a.at(0x1D4) = f7;
+    a.at(0x44) = c[0xA7] * f7 + 1e-08F;
+    const float held2 = a.at(0x198);
+    a.at(0x190) = c[0xAA] * a.at(0x44) + c[0xA9] * a.at(0x1F8) + 1e-08F;
+    f7 = (c[0xAE] + 1e-05F) * a.at(0x190) + (c[0xAC] + 1e-05F) * a.at(0x194)
+         + held2 * 1e-05F + held2 * c[0xB0] + 1e-08F;
+    a.at(0x194) = f7;
+    f9 = (c[0xB4] + 1e-05F) * f7 + held2 * c[0xB2] + held2 * 1e-05F
+         + (c[0xB6] + 1e-05F) * a.at(0x19C) + 1e-08F;
+    a.at(0x198) = f9;
+    a.at(0x1DC) = f9;
+
+    // Output mix: voice 1 to the left, the input conditioner's right state onward.
+    a.at(0x1F8) = in_left;
+    float f10 = c[0x170] * a.at(0x1E4) + 1e-08F;
+    a.at(0x1D4) = f10;
+    f6 = c[0x171] * a.at(0x1F8) + 1e-08F;
+    a.at(0x1D4) = f6;
+    f10 = c[0x173] * f10 + 1e-08F;
+    a.at(0x1D4) = f10;
+    a.at(0x1F8) = c[0x174] * f6 + 1e-08F;
+    out_left = c[0x176] * f10 + 1e-08F;
+}
+
 /// Which transcription serves a dispatch index.
 enum class Processor {
     thru, ///< dispatch 0, and dispatch 1's cleared "no effect" state
@@ -2827,6 +2950,7 @@ enum class Processor {
     stereo_eq, ///< dispatch 2 — the four-band stereo EQ
     enhancer, ///< dispatch 7 — the Enhancer
     hexa_chorus, ///< dispatch 12 — six chorus voices off one delay line
+    stereo_chorus, ///< dispatch 15 — two LFO/wavetable voices, one per channel
     space_d, ///< dispatch 14 — two voices, one per half of the line
     guitar_multi_2, ///< dispatch 58 — compressor, overdrive, amp simulator, chorus
     guitar_multi_3, ///< dispatch 55 — compressor, balance, overdrive, phaser, chorus/delay
@@ -2860,6 +2984,8 @@ enum class Processor {
         return Processor::enhancer;
     case 12:
         return Processor::hexa_chorus;
+    case 15:
+        return Processor::stereo_chorus;
     case 14:
         return Processor::space_d;
     case 58:
@@ -2930,6 +3056,17 @@ struct InsertionEffect::Impl {
     std::array<std::uint16_t, 128> rotary_rate{};
     std::array<std::uint8_t, 128> rotary_spread{};
     std::array<std::uint16_t, 128> rotary_speed{};
+
+    // St. Chorus.
+    std::array<std::uint8_t, 128> sc_type1_a{};
+    std::array<std::uint8_t, 128> sc_type1_b{};
+    std::array<std::uint8_t, 128> sc_type1_c{};
+    std::array<std::uint8_t, 128> sc_type2_a{};
+    std::array<std::uint8_t, 128> sc_type2_b{};
+    std::array<std::uint8_t, 128> sc_type2_c{};
+    std::array<std::uint16_t, 128> sc_p6_curve{};
+    std::array<std::uint16_t, 128> sc_drive_curve{};
+    std::uint8_t sc_type_latch = 0;
 
     // GTR Multi 2. Seven latched parameters, each the read-back-the-latch clamp the other
     // handlers use, at its own width.
@@ -3077,6 +3214,7 @@ struct InsertionEffect::Impl {
     void apply_stereo_eq();
     void apply_enhancer();
     void apply_hexa_chorus(bool on_select);
+    void apply_stereo_chorus();
     void apply_space_d();
     void apply_guitar_multi_2();
     void gm2_drive_pair();
@@ -3274,6 +3412,14 @@ void InsertionEffect::Impl::load_tables(const RomImage& rom)
     read_u16s(rotary_rate_offset, rotary_rate);
     read_u8s(rotary_spread_offset, rotary_spread);
     read_u16s(rotary_speed_offset, rotary_speed);
+    read_u8s(sc_type1_a_offset, sc_type1_a);
+    read_u8s(sc_type1_b_offset, sc_type1_b);
+    read_u8s(sc_type1_c_offset, sc_type1_c);
+    read_u8s(sc_type2_a_offset, sc_type2_a);
+    read_u8s(sc_type2_b_offset, sc_type2_b);
+    read_u8s(sc_type2_c_offset, sc_type2_c);
+    read_u16s(sc_p6_curve_offset, sc_p6_curve);
+    read_u16s(sc_drive_curve_offset, sc_drive_curve);
     read_u16s(od2_amp_bank_a_offset, od2_amp_bank_a);
     read_u16s(od2_amp_bank_b_offset, od2_amp_bank_b);
 
@@ -3438,6 +3584,9 @@ void InsertionEffect::Impl::apply(bool on_select)
         break;
     case Processor::hexa_chorus:
         apply_hexa_chorus(on_select);
+        break;
+    case Processor::stereo_chorus:
+        apply_stereo_chorus();
         break;
     case Processor::space_d:
         apply_space_d();
@@ -3724,6 +3873,135 @@ void InsertionEffect::Impl::apply_hexa_chorus(bool on_select)
     registers.write_slew(0x1B8, rev_p16_a[feedback]);
     registers.write_slew(0x195, rev_p16_b[feedback]);
     registers.write_slew(0x1B7, rev_p16_b[feedback]);
+    shadow[0x0F] = params[0x0F];
+}
+
+/// `fx_param_apply_58f40` @ 0x180058F40 — St. Chorus's parameters.
+///
+/// The gain triples and level are the shared curves on the Enhancer's register pairs; the chorus
+/// type (0/1/2) spends three u8 banks on six registers, type 0 hard-wiring them. Depth, rate and the
+/// p6 curve each mute and restore the pair 0xE4/0x127 around their write. The drive and the p16 pair
+/// are always refreshed, each adding a latched control offset before the 0–127 clamp.
+void InsertionEffect::Impl::apply_stereo_chorus()
+{
+    apply_common_tail();
+
+    if (changed(0x10)) {
+        const std::size_t v = params[0x10];
+        registers.write16(0xEA, low_gain_f[v]);
+        registers.write16(0xE8, low_gain_d[v]);
+        registers.write16(0xEC, low_gain_h[v]);
+        registers.write16(0x12D, low_gain_f[v]);
+        registers.write16(0x12B, low_gain_d[v]);
+        registers.write16(0x12F, low_gain_h[v]);
+        shadow[0x10] = params[0x10];
+    }
+    if (changed(0x11)) {
+        registers.write_slew(0x80, 0);
+        registers.write_slew(0x1F0, 0);
+        const std::size_t v = params[0x11];
+        registers.write16(0xF0, high_gain_f[v]);
+        registers.write16(0xEE, high_gain_d[v]);
+        registers.write16(0xF2, high_gain_h[v]);
+        registers.write16(0x133, high_gain_f[v]);
+        registers.write16(0x131, high_gain_d[v]);
+        registers.write16(0x135, high_gain_h[v]);
+        shadow[0x11] = params[0x11];
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+    }
+    if (changed(0x13)) {
+        registers.write_slew(0x80, level_curve[params[0x13]]);
+        registers.write_slew(0x1F0, level_curve[params[0x13]]);
+        shadow[0x13] = params[0x13];
+    }
+
+    // The chorus type, latched: a value above 2 restores the last accepted byte.
+    if (params[0] < 3) {
+        sc_type_latch = params[0];
+    } else {
+        params[0] = sc_type_latch;
+    }
+    if (changed(1) || changed(0)) {
+        registers.write_slew(0xE4, 0);
+        registers.write_slew(0x127, 0);
+        registers.write_slew(0xA9, 0);
+        registers.write_slew(0xB2, 0);
+        const std::size_t d = params[1];
+        if (sc_type_latch == 0) {
+            registers.write_slew(0xA4, 0x7F);
+            registers.write_slew(0xAD, 0x7F);
+            registers.write_slew(0xA5, 0);
+            registers.write_slew(0xAE, 0);
+            registers.write_slew(0xA6, 0);
+            registers.write_slew(0xAF, 0);
+        } else if (sc_type_latch == 1) {
+            registers.write_slew(0xA4, sc_type1_a[d]);
+            registers.write_slew(0xAD, sc_type1_a[d]);
+            registers.write_slew(0xA5, sc_type1_b[d]);
+            registers.write_slew(0xAE, sc_type1_b[d]);
+            registers.write_slew(0xA6, sc_type1_c[d]);
+            registers.write_slew(0xAF, sc_type1_c[d]);
+        } else {
+            registers.write_slew(0xA4, sc_type2_a[d]);
+            registers.write_slew(0xAD, sc_type2_a[d]);
+            registers.write_slew(0xA5, sc_type2_b[d]);
+            registers.write_slew(0xAE, sc_type2_b[d]);
+            registers.write_slew(0xA6, sc_type2_c[d]);
+            registers.write_slew(0xAF, sc_type2_c[d]);
+        }
+        shadow[1] = params[1];
+        shadow[0] = sc_type_latch;
+        registers.write_slew(0xA9, 0x7F);
+        registers.write_slew(0xB2, 0x7F);
+        registers.write_slew(0xE4, 0x20);
+        registers.write_slew(0x127, 0x20);
+    }
+
+    // Depth: the b8e0 curve, the second pair offset by 0x4000.
+    if (changed(2)) {
+        registers.write_slew(0xE4, 0);
+        registers.write_slew(0x127, 0);
+        const auto d = static_cast<std::int16_t>(rev_lpf_curve[params[2]]);
+        registers.write16(0xC4, static_cast<std::uint16_t>(d));
+        registers.write16(0xC9, static_cast<std::uint16_t>(d));
+        registers.write16(0x106, static_cast<std::uint16_t>(d + 0x4000));
+        registers.write16(0x10B, static_cast<std::uint16_t>(d + 0x4000));
+        shadow[2] = params[2];
+        registers.write_slew(0xE4, 0x20);
+        registers.write_slew(0x127, 0x20);
+    }
+    // Rate: the chorus depth curve >> 4.
+    if (changed(4)) {
+        registers.write_slew(0xE4, 0);
+        registers.write_slew(0x127, 0);
+        const std::uint16_t d = chorus_depth[params[4]] >> 4;
+        registers.write16(0xC6, d);
+        registers.write16(0x108, d);
+        shadow[4] = params[4];
+        registers.write_slew(0xE4, 0x20);
+        registers.write_slew(0x127, 0x20);
+    }
+    if (changed(6)) {
+        registers.write_slew(0xE4, 0);
+        registers.write_slew(0x127, 0);
+        registers.write16(0xF9, sc_p6_curve[params[6]]);
+        shadow[6] = params[6];
+        registers.write_slew(0xE4, 0x20);
+        registers.write_slew(0x127, 0x20);
+    }
+
+    // Drive and the p16 pair, always refreshed, each with its latched control offset.
+    const auto drive = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x18]) + static_cast<std::int8_t>(params[3]), 0, 0x7F));
+    registers.write16(0xB7, sc_drive_curve[drive]);
+    shadow[3] = params[3];
+    const auto p15 = static_cast<std::size_t>(std::clamp<int>(
+        static_cast<std::int8_t>(shadow[0x19]) + static_cast<std::int8_t>(params[0x0F]), 0, 0x7F));
+    registers.write_slew(0xE7, rev_p16_a[p15]);
+    registers.write_slew(0x12A, rev_p16_a[p15]);
+    registers.write_slew(0xE6, rev_p16_b[p15]);
+    registers.write_slew(0x129, rev_p16_b[p15]);
     shadow[0x0F] = params[0x0F];
 }
 
@@ -5417,6 +5695,14 @@ void InsertionEffect::process(std::span<const float> in_left,
                                impl.tape_a,
                                impl.tape_b,
                                coef);
+        } else if (impl.processor == Processor::stereo_chorus) {
+            stereo_chorus_sample(in_left[n] + in_left[n],
+                                 in_right[n] + in_right[n],
+                                 left,
+                                 right,
+                                 impl.tape_a,
+                                 impl.tape_b,
+                                 coef);
         } else if (impl.processor == Processor::space_d) {
             space_d_sample(in_left[n] + in_left[n],
                            in_right[n] + in_right[n],
