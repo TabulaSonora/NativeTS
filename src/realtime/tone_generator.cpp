@@ -3056,13 +3056,13 @@ void ToneGenerator::Impl::mix_effects(std::span<float> left, std::span<float> ri
         // the same point makes the two directly comparable, which is what the panwet chorus deficit
         // has been missing -- every coefficient on the path already matches.
         //
-        // The deficit is **2.95x**, measured by rendering the file three ways through each engine
-        // and differencing -- normal, CC#93 zeroed, both sends zeroed -- so the dry that fed the
-        // effect cancels instead of being counted as wet. The 5.79 an earlier note carried is that
-        // figure multiplied by the per-part send clamp this port does not yet apply: a projection
-        // of where the deficit would land if the clamp were fixed on its own, which is exactly why
-        // it must not be. The same pass put the reverb return at 0.99, so this is the chorus
-        // return alone and not the send network.
+        // The chorus return deficit this probe tracked is **fixed** (C1): the three-render
+        // isolation -- normal, CC#93 zeroed, both sends zeroed, so the dry that fed the effect
+        // cancels instead of being counted as wet -- read 0.336 at the old chorus send scalar
+        // 0.3428 and 1.0000 once it was set to 1.02 like the reverb's (the module's part send law
+        // is shared). The reverb leg read 0.99 throughout, so it was the chorus return alone, not
+        // the send network. The earlier 5.79 figure was 2.95 multiplied by a per-part send clamp
+        // applied on its own -- a projection of why the clamp must not be fixed in isolation.
         static const bool probe_buses = std::getenv("TS_SEND_BUS_PROBE") != nullptr;
         if (probe_buses) {
             const auto stats = [](std::span<const float> bus) {
